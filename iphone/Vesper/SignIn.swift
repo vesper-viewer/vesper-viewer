@@ -5,30 +5,45 @@ import Observation
 
 @MainActor @Observable
 final class SignIn {
-    enum Exit { case background, cancelled, signOut }
+    enum Exit { case cancelled, signOut }
     typealias Logout = @MainActor (Exit) async -> Void
     typealias Login = @MainActor (Credentials) async throws -> Logout
 
     enum Phase {
-        case unavailable, starting, ready, connecting, cancelling, failed(String)
+        #if !COVE_DEVICE
+        case unavailable
+        #endif
+        case starting, ready, connecting, cancelling, failed(String)
         case signedIn(Logout, warning: String?)
-        case goingOffline, signingOut
+        case signingOut
     }
 
     var credentials = Credentials()
     private(set) var phase: Phase
-    private var operation: Task<Void, Never>?
-    private var active = false
     private var savedLogin = false
     private let keychain: Keychain
     private let login: Login?
+    private let saveLogin: (@MainActor (Credentials) throws -> Void)?
     private let cancelLogin: (@MainActor () -> Void)?
 
-    init(keychain: Keychain = Keychain(), login: Login?, cancelLogin: (@MainActor () -> Void)? = nil) {
+    #if !COVE_DEVICE
+    init() {
+        keychain = Keychain()
+        login = nil
+        saveLogin = nil
+        cancelLogin = nil
+        phase = .unavailable
+    }
+    #endif
+
+    init(keychain: Keychain, login: @escaping Login,
+         saveLogin: (@MainActor (Credentials) throws -> Void)? = nil,
+         cancelLogin: (@MainActor () -> Void)? = nil) {
+        self.saveLogin = saveLogin
         self.keychain = keychain
         self.login = login
         self.cancelLogin = cancelLogin
-        phase = login == nil ? .unavailable : .starting
+        phase = .starting
     }
 
     var isConnecting: Bool {
@@ -75,7 +90,7 @@ final class SignIn {
     private func connect(_ submitted: Credentials) {
         guard let login else { return }
         phase = .connecting
-        operation = Task {
+        Task {
             guard case .connecting = phase else {
                 phase = .ready
                 return
@@ -98,7 +113,8 @@ final class SignIn {
             }
             credentials = Credentials()
             do {
-                try keychain.save(submitted)
+                if let saveLogin { try saveLogin(submitted) }
+                else { try keychain.save(submitted) }
                 savedLogin = true
                 phase = .signedIn(logout, warning: nil)
             } catch {
@@ -108,31 +124,10 @@ final class SignIn {
         }
     }
 
-    #if COVE_PROOF
-    func setActive(_ active: Bool) {
-        self.active = active
-        if active { start() }
-    }
-
-    func background() -> Task<Void, Never>? {
-        active = false
-        switch phase {
-        case .signedIn(let logout, _):
-            phase = .goingOffline
-            operation = Task {
-                await logout(.background)
-                // A quick return can arrive before the region finishes closing.
-                phase = savedLogin ? .starting : .ready
-                if active { start() }
-            }
-        case .connecting:
-            cancel()
-        case .goingOffline, .cancelling, .signingOut:
-            break
-        default:
-            return nil
-        }
-        return operation
+    #if COVE_PROOF || COVE_DEVICE
+    func connectionLost() {
+        guard case .signedIn = phase, savedLogin else { return }
+        phase = .starting
     }
     #endif
 
@@ -145,7 +140,7 @@ final class SignIn {
             return
         }
         phase = .signingOut
-        operation = Task {
+        Task {
             await logout(.signOut)
             phase = .ready
         }

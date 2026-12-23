@@ -28,7 +28,7 @@ struct SampleSignIn: View {
             case .signingOut:
                 ProgressView("Signing out…")
             default:
-                Welcome(signIn: signIn)
+                Welcome(signIn: signIn, heading: "Sample login · Test accounts only")
                 if sample.pending != nil {
                     Button("Finish sample login", action: sample.finish)
                 }

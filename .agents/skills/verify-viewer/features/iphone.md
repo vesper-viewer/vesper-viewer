@@ -28,10 +28,10 @@ Check the test result and open every screenshot in `$out/screens`. The export ma
 
 - Check the welcome artwork and the notice that sign-in is unavailable. **Log in** must stay disabled with both fields filled.
 - In **username-keyboard**, check that the software keyboard is visible and the username stays above it. Check that the form keeps typed input after a trip to the Home Screen. iOS hides typed passwords in screenshots.
-- Reject a login and relaunch. Check that the form is empty. Accept a login and relaunch. Check that the sample session opens without a tap.
+- Check that the sample login identifies test accounts. Reject a login and relaunch. Check that the form is empty. Accept a login and relaunch. Check that the sample session opens without a tap.
 - Tap **Sign out**. Check that the session closes and the form stays empty both immediately and after relaunch.
 - Cancel a pending login before choosing **Finish sample login**. Check that the late session closes and the app saves nothing. Cancel automatic login, enter another sample account and confirm that the new username appears on relaunch.
-- Check that Friends sits above the IMs. Opening the first IM clears its unread badge.
+- Check that Friends sits above IMs. In **chats**, check online first, then alphabetical full display names in each group with Unknown last. In **read** and **recent-reply**, check that Theo resolves, moves online then offline, counts change and recent IM order stays put. Open each Mira Vale and check only the right one has the draft.
 - Type an IM draft, switch to Nearby and type a different reply. Check the speaker labels, bubble shapes, keyboard and bottom tabs.
 - Return through the friend row. Check that the IM draft survived and that the reply updates the recent conversation.
 - Check empty and unavailable states. Confirm that repeating a message produces two bubbles. Start an IM from the roster and check multiline input and wrapping.
@@ -42,17 +42,26 @@ Build Debug and Release with the same simulator destination. For each build, lau
 
 The three integration tests skip during the sample run. Run the [local chat](local-chat.md) and [verification code](verification-code.md) walkthroughs in order before removing the device. Check Debug and Release again with `SIMCTL_CHILD_COVE_LOCAL=1`. The welcome screen must still show that sign-in is unavailable. These tests never use Second Life.
 
+## Check the login identifier offline
+
+Run `scripts/test-login-identity` on macOS. It compiles the Swift login state and identifier code with an in-memory login store and synthetic UUIDs. Expect the missing identifier to preserve the saved login and show a retry message. Repeated starts must leave an active session alone. Simulate a real connection loss and use a different UUID on reconnect. The check passes the first 16 bytes of the app-specific SHA-256 digest through the C bridge and checks the engine’s initial and verification-code requests for the expected lowercase hexadecimal `id0`. It rejects the previous digest after a change and checks that explicit sign-out forgets the saved login. No device, system Keychain, or network login participates. Check legacy password migration, account and device changes, opt-out and expiry at exactly 30 days without renewal. Keep the values out of logs.
+
 ## Unsigned iPhone build
 
-With the Rust `aarch64-apple-ios` target available, check the device build separately. Use a disposable toolchain copy if the target is missing. Keep signing off. Do not install or run the app on a device.
+Only Debug for `iphoneos` connects to Second Life. Proof and the UI tests require the simulator. With the Rust `aarch64-apple-ios` target available, check the device build separately. Use a disposable toolchain copy if the target is missing. Keep signing off. Do not install or run the app on a device.
 
 ```sh
-xcodebuild -project iphone/Vesper.xcodeproj -scheme Vesper -configuration Release \
-  -destination 'generic/platform=iOS' -derivedDataPath target/unsigned \
-  -jobs 2 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' build
-app=target/unsigned/Build/Products/Release-iphoneos/Vesper.app
-xcrun vtool -show-build "$app/Vesper"
-xcrun lipo -archs "$app/Vesper"
+for configuration in Debug Release; do
+  xcodebuild -project iphone/Vesper.xcodeproj -scheme Vesper -configuration "$configuration" \
+    -destination 'generic/platform=iOS' -derivedDataPath target/unsigned \
+    -jobs 2 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' build || exit 1
+done
+products=target/unsigned/Build/Products
+scripts/check-device-login "$products/Debug-iphoneos/Vesper.app"
+xcrun vtool -show-build "$products/Release-iphoneos/Vesper.app/Vesper"
+xcrun nm "$products/Release-iphoneos/Vesper.app/Vesper" | grep ' _vesper_'
 ```
 
-Expect the iOS platform, arm64 and no signature. This build cannot establish device behavior or performance.
+Check both bundles for iOS arm64, version `0.1.0`, build `1` and no signature. Release must have no login or sample symbols. The Debug check requires calls to iOS login, verification, inbox retrieval, polling, sending and logout. It checks calls to the vendor identifier API, hash helper and engine, the login address and the Keychain service and rejects sample and local login entry points. As a negative control, run the same script against Debug from `b18d7f2`. It must reject the disabled welcome screen.
+
+The simulator exercises the shared session with synthetic accounts. Inspecting device code cannot confirm service acceptance, actual delivery or performance on a phone.

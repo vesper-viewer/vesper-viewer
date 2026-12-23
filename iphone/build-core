@@ -10,6 +10,7 @@ esac
 set -- --locked --target "$target" --target-dir "$OBJROOT/rust" -p vesper-ios
 profile=debug
 case "$CONFIGURATION" in
+  Debug) if [ "$PLATFORM_NAME" = iphoneos ]; then set -- "$@" --features ios-login; fi ;;
   Release) set -- "$@" --release; profile=release ;;
   Proof) test "$PLATFORM_NAME" = iphonesimulator; set -- "$@" --features preview ;;
 esac

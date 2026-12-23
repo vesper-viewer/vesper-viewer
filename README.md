@@ -2,23 +2,29 @@
 
 Vesper Viewer is an independent, mobile-first viewer for Second Life. We’re starting on iPhone with friends, instant messages, and nearby chat. The goal is to let you stay in touch without loading a 3D scene.
 
-The iPhone simulator uses [Vesper Engine](https://github.com/vesper-viewer/vesper-engine) to connect to a local OpenSimulator region.
+Cove is the SwiftUI interface. [Vesper Engine](https://github.com/vesper-viewer/vesper-engine) handles the connection.
 
 ## Status
 
-Debug and Release open the illustrated Cove welcome screen with sign-in disabled. The Proof configuration adds isolated samples and an opt-in connection to a local OpenSimulator. Use only synthetic accounts. There is no connection to Second Life yet.
+**Debug on iPhone** connects to Second Life through the engine’s iOS login path. Enter a username or a legacy name such as `First Last` or `First.Last`. The app cannot accept terms or acknowledge service notices. Live sign-in and chat on a phone still need verification.
 
-In the HTTPS walkthrough, the simulator prompts for a six-digit code only when the server requests one. Enter the code including any leading zeros. A rejected code ends the attempt. The app never saves it.
+At login, Cove reads Apple’s [identifier for vendor](https://developer.apple.com/documentation/uikit/uidevice/identifierforvendor). It sends an app-specific hash to the Second Life login service as `id0`. It sends no MAC address. Cove does not save either identifier. It stores a separate hash of `id0` with a remembered device grant to detect an identifier change. If iOS cannot supply the value yet, unlock your iPhone and try again. Your saved login stays in the Keychain.
 
-In local mode, tap a speaker’s name in Nearby to view their profile or open an IM. Each conversation keeps its own draft until you send it or sign out. Acknowledgements confirm that the region received a message. The recipient may still be offline. The Friends row shows the roster and presence reported by the region. Tap a friend to open their IM.
+**Proof on the simulator** uses isolated samples and opt-in local test servers. Use only synthetic accounts. Simulator Debug and all Release builds keep sign-in disabled. The [unsigned device check](.agents/skills/verify-viewer/features/iphone.md#unsigned-iphone-build) inspects the compiled login path without contacting Second Life.
+
+Cove prompts for a six-digit code only when the server requests one. Enter the code including any leading zeros. A rejected code ends the attempt. The app never saves it.
+
+**Remember this device for 30 days** starts on. If you leave it on, Cove can save [the service’s device trust grant](https://wiki.secondlife.com/wiki/User:Brad_Linden/Login_MFA) with your accepted login in the device-only Keychain. It is scoped to the account, service and device. Reusing the grant never extends its lifetime. A new challenge clears the old grant. Turn the switch off before verifying to decline a new grant. **Sign out** forgets the saved login and device trust.
+
+Tap a speaker’s name in Nearby to view their profile or open an IM. Each conversation keeps its own draft until you send it or sign out. Acknowledgements confirm that the region received a message. The recipient may still be offline. Friends lists online friends first. Each group sorts by full display name, with unresolved friends shown last as **Unknown**. Tap a friend to open their IM.
 
 If the region supports offline storage, Cove requests stored IMs when Chats opens after sign-in. A cancelled login leaves them on the region. The test region delivers each stored IM only once.
 
-In local mode, leaving the app takes you offline. Cove waits for the old connection to close before signing back in when you return. Brief interruptions that leave the app in the foreground keep the session open. Putting the app in the background during login cancels that attempt.
+Switching apps keeps the current login, verification prompt or chat open. iOS can suspend the app. If the region stops responding, Cove tries the saved login once when active. If the region ends the session, Cove stays disconnected.
 
 Messages and drafts stay in memory for the same avatar across a normal background and return. Cove never resends them automatically. Signing out, changing accounts or ending the process clears that history, including unread messages.
 
-In the Proof walkthrough, Vesper saves one accepted login in the iPhone Keychain and signs in automatically on relaunch. Only that iPhone can read the item while unlocked. A failed attempt saves nothing. If you cancel and the service accepts the login later, Vesper closes that session. **Sign out** removes the saved login and returns to an empty form.
+Vesper saves an accepted login in the iPhone Keychain and signs in automatically on relaunch. Second Life and the simulator tests use separate Keychain items. Only that iPhone can read the item while unlocked. A failed attempt saves nothing. If you cancel and the service accepts the login later, Vesper closes that session. **Sign out** removes the saved login and returns to an empty form.
 
 The Rust library `vesper-core` owns conversations, drafts and unread counts. SwiftUI reads snapshots through `vesper-ios` and sends actions back to Rust. IMs and Nearby use one conversation view and composer.
 

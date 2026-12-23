@@ -58,7 +58,7 @@ struct ConversationView: View {
             .overlay(RoundedRectangle(cornerRadius: 24).stroke(.white.opacity(0.2)))
             .padding(.bottom, 5)
         }
-        #if COVE_PROOF
+        #if COVE_PROOF || COVE_DEVICE
         .sheet(item: $selection, onDismiss: { chats.profile(nil) }) { person in
             AvatarProfile(person: person, chats: chats)
         }
@@ -85,7 +85,7 @@ private struct Bubble: View {
 
     @ViewBuilder
     private func speaker(_ person: Person) -> some View {
-        #if COVE_PROOF
+        #if COVE_PROOF || COVE_DEVICE
         if message.source == .avatar {
             Menu {
                 Button("View Profile") {

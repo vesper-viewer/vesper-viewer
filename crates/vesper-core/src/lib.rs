@@ -13,6 +13,7 @@ pub struct Person {
 pub struct Friend {
     pub person: Person,
     pub online: bool,
+    pub resolved: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]

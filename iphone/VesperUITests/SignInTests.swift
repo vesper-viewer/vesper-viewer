@@ -130,6 +130,8 @@ final class SignInTests: XCTestCase {
         app.launchEnvironment["SIGN_IN_SAMPLE"] = UUID().uuidString
         app.launch()
         XCTAssertTrue(username.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Sample login · Test accounts only"].exists)
+        XCTAssertFalse(app.staticTexts["Log in to Second Life"].exists)
     }
 
     private func relaunch() {

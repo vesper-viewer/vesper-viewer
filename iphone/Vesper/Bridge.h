@@ -15,8 +15,13 @@ void vesper_close(VesperStore *store);
 void vesper_nearby(VesperStore *store);
 void vesper_im(VesperStore *store, const char *id, const char *name);
 void vesper_edit(VesperStore *store, const uint8_t *bytes, size_t length);
-#ifdef COVE_PROOF
-bool vesper_login(VesperStore *store, const char *username, const char *password, bool https);
+#if defined(COVE_DEVICE)
+bool vesper_login_ios(VesperStore *store, const char *username, const char *password, const uint8_t id0[16], const char *remembered);
+#elif defined(COVE_PROOF)
+bool vesper_login(VesperStore *store, const char *username, const char *password, bool https, const char *remembered);
+#endif
+#if defined(COVE_PROOF) || defined(COVE_DEVICE)
+int64_t vesper_take_trust(VesperStore *store, uint8_t *output, size_t capacity);
 bool vesper_needs_code(const VesperStore *store);
 bool vesper_verify(VesperStore *store, const char *code);
 void vesper_start_inbox(VesperStore *store);
@@ -24,6 +29,11 @@ bool vesper_poll(VesperStore *store);
 void vesper_profile(VesperStore *store, uint64_t message);
 void vesper_send(VesperStore *store);
 void vesper_logout(VesperStore *store);
+#endif
+#ifdef COVE_IDENTITY_TEST
+bool vesper_check_id0(const uint8_t id0[16], const char *expected_hex);
+#endif
+#ifdef COVE_PROOF
 void vesper_sample(VesperStore *store, int64_t now, bool rosterOnly);
 void vesper_preview_reply(VesperStore *store, int64_t now);
 #endif

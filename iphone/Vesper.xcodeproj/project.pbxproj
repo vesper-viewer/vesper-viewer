@@ -75,13 +75,16 @@
 		A10000000000000000000040 = {
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = A10000000000000000000030;
-			buildSettings = {};
+			buildSettings = {
+				"SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphoneos*]" = COVE_DEVICE;
+				"GCC_PREPROCESSOR_DEFINITIONS[sdk=iphoneos*]" = "COVE_DEVICE=1";
+			};
 			name = Debug;
 		};
 		A10000000000000000000041 = {
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = A10000000000000000000030;
-			buildSettings = {SWIFT_ACTIVE_COMPILATION_CONDITIONS = COVE_PROOF; GCC_PREPROCESSOR_DEFINITIONS = "COVE_PROOF=1";};
+			buildSettings = {SUPPORTED_PLATFORMS = iphonesimulator; SWIFT_ACTIVE_COMPILATION_CONDITIONS = COVE_PROOF; GCC_PREPROCESSOR_DEFINITIONS = "COVE_PROOF=1";};
 			name = Proof;
 		};
 		A10000000000000000000042 = {

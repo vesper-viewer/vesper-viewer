@@ -19,6 +19,7 @@ pub(super) struct Connection {
     offline_unconfirmed: bool,
     region: Option<String>,
     closed: bool,
+    can_reconnect: bool,
     warning: Option<&'static str>,
     profile: Option<Selection>,
 }
@@ -45,9 +46,14 @@ enum ProfileState {
     Unavailable,
 }
 
+struct Accepted {
+    id: Uuid,
+    trust: Option<(String, i64)>,
+}
+
 enum LoginStep {
     Challenge(Sender<String>),
-    Finished(Result<Uuid, &'static str>),
+    Finished(Result<Accepted, &'static str>),
 }
 
 fn ask_for_code(steps: &Sender<LoginStep>) -> Result<String, LoginError> {
@@ -65,6 +71,7 @@ pub(super) struct Session {
     client: std::sync::Arc<Client>,
     login: Option<Receiver<LoginStep>>,
     reply: Option<Sender<String>>,
+    trust: Option<(String, i64)>,
     cancelled: bool,
     inbox_pending: bool,
     events: Receiver<Event>,
@@ -98,12 +105,13 @@ fn people(to: Target, speaker: Speaker) -> (Option<Person>, Person) {
 
 fn friend(entry: vesper_engine::Friend) -> Friend {
     let id = entry.id.to_string();
-    let name = entry
-        .display_name
-        .or(entry.account_name)
-        .unwrap_or_else(|| id.clone());
+    let display = entry.display_name.filter(|name| !name.trim().is_empty());
     Friend {
-        person: Person { id, name },
+        resolved: display.is_some(),
+        person: Person {
+            id,
+            name: display.unwrap_or_else(|| "Unknown".into()),
+        },
         online: entry.online,
     }
 }
@@ -125,31 +133,85 @@ fn now() -> i64 {
         .as_secs() as i64
 }
 
+enum Service {
+    #[cfg(feature = "preview")]
+    Local { https: bool, remembered: String },
+    #[cfg(feature = "ios-login")]
+    SecondLife { id0: [u8; 16], remembered: String },
+}
+
+impl Service {
+    fn login(
+        self,
+        client: &Client,
+        credentials: Credentials,
+        steps: &Sender<LoginStep>,
+    ) -> Result<Accepted, &'static str> {
+        let prompt = || ask_for_code(steps);
+        let login = match self {
+            #[cfg(feature = "ios-login")]
+            Self::SecondLife { id0, remembered } => client
+                .log_in_ios_with_trust(credentials, id0, Some(&remembered), prompt)
+                .map_err(second_life_error)?,
+            #[cfg(feature = "preview")]
+            Self::Local { https, remembered } => {
+                let result = if https {
+                    client.log_in_ios_fixture(9443, credentials, Some(&remembered), prompt)
+                } else {
+                    client
+                        .log_in("http://127.0.0.1:9000/", credentials)
+                        .map(|person| vesper_engine::IosLogin {
+                            person,
+                            new_trust: None,
+                        })
+                };
+                result.map_err(|error| match error {
+                    LoginError::Rejected { .. } if https => {
+                        "Local login refused. Check your login details."
+                    }
+                    LoginError::Rejected { .. } => {
+                        "Local login refused. Check your name and password."
+                    }
+                    LoginError::MfaRequired if https => "Another code was requested. Log in again.",
+                    LoginError::Request(_) if https => {
+                        "Couldn’t connect. Check the local server and its certificate."
+                    }
+                    _ => "Couldn’t connect to the local simulator.",
+                })?
+            }
+        };
+        Ok(Accepted {
+            id: login.person.id,
+            trust: login.new_trust.map(|value| (value, now())),
+        })
+    }
+}
+
+#[cfg(feature = "ios-login")]
+fn second_life_error(error: LoginError) -> &'static str {
+    match error {
+        LoginError::Rejected { reason, .. } if reason == "tos" => {
+            "Review the Second Life terms in the official viewer before logging in."
+        }
+        LoginError::Rejected { reason, .. } if reason == "critical" => {
+            "Review the Second Life notice in the official viewer before logging in."
+        }
+        LoginError::Rejected { .. } => "Second Life refused login. Check your login details.",
+        LoginError::MfaRequired | LoginError::InvalidCode => {
+            "Couldn’t verify the code. Log in again."
+        }
+        _ => "Couldn’t connect to Second Life.",
+    }
+}
+
 impl Session {
-    fn start(credentials: Credentials, https: bool) -> Self {
+    fn start(credentials: Credentials, service: Service) -> Self {
         let (client, events) = Client::new();
         let (send, login) = channel();
         let client = std::sync::Arc::new(client);
         let worker = client.clone();
         std::thread::spawn(move || {
-            let result = if https {
-                worker.log_in_with_mfa("https://127.0.0.1:9443/", credentials, || {
-                    ask_for_code(&send)
-                })
-            } else {
-                worker.log_in("http://127.0.0.1:9000/", credentials)
-            };
-            let result = result.map(|person| person.id).map_err(|error| match error {
-                LoginError::Rejected { .. } if https => {
-                    "Local login refused. Check your login details."
-                }
-                LoginError::Rejected { .. } => "Local login refused. Check your name and password.",
-                LoginError::MfaRequired if https => "Another code was requested. Log in again.",
-                LoginError::Request(_) if https => {
-                    "Couldn’t connect. Check the local server and its certificate."
-                }
-                _ => "Couldn’t connect to the local simulator.",
-            });
+            let result = service.login(&worker, credentials, &send);
             let _ = send.send(LoginStep::Finished(result));
         });
         Self {
@@ -158,6 +220,7 @@ impl Session {
             returning: None,
             login: Some(login),
             reply: None,
+            trust: None,
             cancelled: false,
             inbox_pending: false,
             events,
@@ -193,11 +256,14 @@ impl Session {
                     return true;
                 }
                 Ok(LoginStep::Finished(result)) => result,
-                _ => Err("Couldn’t connect to the local simulator."),
+                _ => Err("Login ended unexpectedly."),
             };
             self.login = None;
             match result {
-                Ok(id) => {
+                Ok(Accepted { id, trust }) => {
+                    if !self.cancelled {
+                        self.trust = trust;
+                    }
                     self.avatar = Some(id);
                     if let Some((previous, history)) = self.returning.take()
                         && previous == id
@@ -289,9 +355,13 @@ impl Session {
                     }
                 }
                 Event::Closed(reason) => {
+                    self.trust = None;
                     self.inbox_pending = false;
                     chats.disconnected();
                     self.typing = None;
+                    let can_reconnect = self.connection.region.is_some()
+                        && !self.cancelled
+                        && matches!(reason, CloseReason::TimedOut | CloseReason::Unreachable);
                     let warning = match reason {
                         CloseReason::LoggedOut => None,
                         CloseReason::LogoutUnconfirmed => {
@@ -305,6 +375,7 @@ impl Session {
                     };
                     self.connection = Connection {
                         closed: true,
+                        can_reconnect,
                         warning,
                         offline_unconfirmed: self.connection.offline_unconfirmed,
                         ..Connection::default()
@@ -316,6 +387,7 @@ impl Session {
     }
 }
 
+#[cfg(feature = "preview")]
 #[expect(unsafe_code)]
 #[unsafe(no_mangle)]
 pub(super) unsafe extern "C" fn vesper_login(
@@ -323,31 +395,122 @@ pub(super) unsafe extern "C" fn vesper_login(
     username: *const c_char,
     password: *const c_char,
     https: bool,
+    remembered: *const c_char,
 ) -> bool {
-    if store.local.as_ref().is_some_and(|s| !s.connection.closed) {
-        return false;
-    }
     // SAFETY: Swift lends both null-terminated strings until this call returns.
     let (username, password) = unsafe { (CStr::from_ptr(username), CStr::from_ptr(password)) };
-    let username = username.to_string_lossy();
-    let mut names = username.split_whitespace();
-    let Some(first) = names.next() else {
+    // SAFETY: The caller lends a null-terminated grant or an empty string.
+    let Ok(remembered) = unsafe { CStr::from_ptr(remembered) }.to_str() else {
         return false;
     };
-    let last = names.next().unwrap_or("Resident");
-    if names.next().is_some() {
+    begin(
+        store,
+        username,
+        password,
+        Service::Local {
+            https,
+            remembered: remembered.into(),
+        },
+    )
+}
+
+#[cfg(feature = "ios-login")]
+#[expect(unsafe_code)]
+#[unsafe(no_mangle)]
+pub(super) unsafe extern "C" fn vesper_login_ios(
+    store: &mut Store,
+    username: *const c_char,
+    password: *const c_char,
+    id0: *const [u8; 16],
+    remembered: *const c_char,
+) -> bool {
+    // SAFETY: Swift lends two null-terminated strings and 16 bytes until this call returns.
+    let (username, password, id0) =
+        unsafe { (CStr::from_ptr(username), CStr::from_ptr(password), *id0) };
+    // SAFETY: The caller lends a null-terminated grant or an empty string.
+    let Ok(remembered) = unsafe { CStr::from_ptr(remembered) }.to_str() else {
+        return false;
+    };
+    begin(
+        store,
+        username,
+        password,
+        Service::SecondLife {
+            id0,
+            remembered: remembered.into(),
+        },
+    )
+}
+
+// Transfer once, outside the serializable UI snapshot, after Swift accepts the login.
+#[expect(unsafe_code)]
+#[unsafe(no_mangle)]
+pub(super) unsafe extern "C" fn vesper_take_trust(
+    store: &mut Store,
+    output: *mut u8,
+    capacity: usize,
+) -> i64 {
+    let Some(session) = store.session.as_mut() else {
+        return 0;
+    };
+    if session.connection.region.is_none() || session.cancelled {
+        return 0;
+    }
+    let Some((value, issued)) = session.trust.take() else {
+        return 0;
+    };
+    if value.len() >= capacity {
+        return 0;
+    }
+    // SAFETY: Swift lends a writable buffer of capacity bytes including the terminator.
+    unsafe {
+        std::ptr::copy_nonoverlapping(value.as_ptr(), output, value.len());
+        *output.add(value.len()) = 0;
+    }
+    issued
+}
+
+fn account_name(username: &str) -> Option<(&str, &str)> {
+    let username = username.trim();
+    let (first, last) = if let Some(parts) = username.split_once('.') {
+        parts
+    } else {
+        let mut names = username.split_whitespace();
+        let first = names.next()?;
+        let last = names.next().unwrap_or("Resident");
+        if names.next().is_some() {
+            return None;
+        }
+        (first, last)
+    };
+    let valid =
+        |name: &str| !name.is_empty() && !name.contains('.') && !name.contains(char::is_whitespace);
+    (valid(first) && valid(last)).then_some((first, last))
+}
+
+fn begin(store: &mut Store, username: &CStr, password: &CStr, service: Service) -> bool {
+    if store.session.as_ref().is_some_and(|s| !s.connection.closed) {
+        return false;
+    }
+    let (Ok(username), Ok(password)) = (username.to_str(), password.to_str()) else {
+        return false;
+    };
+    let Some((first, last)) = account_name(username) else {
+        return false;
+    };
+    if password.is_empty() {
         return false;
     }
     let mut session = Session::start(
         Credentials {
             first_name: first.into(),
             last_name: last.into(),
-            password: password.to_string_lossy().into_owned(),
+            password: password.into(),
         },
-        https,
+        service,
     );
     // Keep the previous snapshot out of reach until the new grant identifies its owner.
-    if let Some(previous) = store.local.take() {
+    if let Some(previous) = store.session.take() {
         let history = std::mem::take(&mut store.chats);
         // A failed login has no avatar of its own. Keep the last authenticated history.
         session.returning = previous
@@ -355,7 +518,7 @@ pub(super) unsafe extern "C" fn vesper_login(
             .map(|id| (id, history))
             .or(previous.returning);
     }
-    store.local = Some(session);
+    store.session = Some(session);
     true
 }
 
@@ -363,7 +526,7 @@ pub(super) unsafe extern "C" fn vesper_login(
 #[unsafe(no_mangle)]
 pub(super) extern "C" fn vesper_needs_code(store: &Store) -> bool {
     store
-        .local
+        .session
         .as_ref()
         .is_some_and(|session| session.reply.is_some())
 }
@@ -377,7 +540,7 @@ pub(super) unsafe extern "C" fn vesper_verify(store: &mut Store, code: *const c_
         return false;
     }
     store
-        .local
+        .session
         .as_mut()
         .and_then(|session| session.reply.take())
         .is_some_and(|reply| {
@@ -391,7 +554,7 @@ pub(super) unsafe extern "C" fn vesper_verify(store: &mut Store, code: *const c_
 #[expect(unsafe_code)]
 #[unsafe(no_mangle)]
 pub(super) extern "C" fn vesper_start_inbox(store: &mut Store) {
-    if let Some(session) = &mut store.local
+    if let Some(session) = &mut store.session
         && !session.cancelled
         && std::mem::take(&mut session.inbox_pending)
     {
@@ -404,7 +567,7 @@ pub(super) extern "C" fn vesper_start_inbox(store: &mut Store) {
 #[unsafe(no_mangle)]
 pub(super) extern "C" fn vesper_poll(store: &mut Store) -> bool {
     store
-        .local
+        .session
         .as_mut()
         .is_some_and(|s| s.poll(&mut store.chats))
 }
@@ -412,7 +575,7 @@ pub(super) extern "C" fn vesper_poll(store: &mut Store) -> bool {
 #[expect(unsafe_code)]
 #[unsafe(no_mangle)]
 pub(super) extern "C" fn vesper_send(store: &mut Store) {
-    let Some(session) = &mut store.local else {
+    let Some(session) = &mut store.session else {
         return;
     };
     session.poll(&mut store.chats);
@@ -440,10 +603,11 @@ pub(super) extern "C" fn vesper_send(store: &mut Store) {
 #[expect(unsafe_code)]
 #[unsafe(no_mangle)]
 pub(super) extern "C" fn vesper_logout(store: &mut Store) {
-    if let Some(session) = &mut store.local {
+    if let Some(session) = &mut store.session {
         session.typing(None);
         session.client.log_out();
         session.cancelled = true;
+        session.trust = None;
         session.reply = None;
     }
 }
@@ -451,7 +615,7 @@ pub(super) extern "C" fn vesper_logout(store: &mut Store) {
 #[expect(unsafe_code)]
 #[unsafe(no_mangle)]
 pub(super) extern "C" fn vesper_profile(store: &mut Store, message: u64) {
-    let Some(session) = &mut store.local else {
+    let Some(session) = &mut store.session else {
         return;
     };
     session.typing(None);
@@ -479,6 +643,7 @@ fn test_session(events: Receiver<Event>) -> Session {
         returning: None,
         login: None,
         reply: None,
+        trust: None,
         cancelled: false,
         inbox_pending: false,
         events,
@@ -488,11 +653,79 @@ fn test_session(events: Receiver<Event>) -> Session {
 }
 
 #[cfg(test)]
-mod challenge_tests {
+mod login_tests {
     #![allow(unsafe_code)]
 
     use super::*;
     use std::sync::mpsc::TryRecvError;
+
+    #[test]
+    fn single_and_legacy_account_names_reach_the_same_identity() {
+        for name in ["Ada", "Ada Resident", " Ada.Resident "] {
+            assert_eq!(account_name(name), Some(("Ada", "Resident")));
+        }
+        assert_eq!(account_name("Lex.Lane"), Some(("Lex", "Lane")));
+        for invalid in [
+            "",
+            ".Lane",
+            "Lex.",
+            "Lex .Lane",
+            "Lex..Lane",
+            "a b c",
+            "a.b c",
+        ] {
+            assert_eq!(account_name(invalid), None);
+        }
+    }
+
+    #[cfg(feature = "ios-login")]
+    #[test]
+    fn service_errors_never_display_server_text_or_accept_terms() {
+        let rejected = |reason: &str| {
+            second_life_error(LoginError::Rejected {
+                reason: reason.into(),
+                message: "untrusted content".into(),
+            })
+        };
+        assert!(rejected("tos").contains("terms"));
+        assert!(rejected("critical").contains("notice"));
+        assert_eq!(
+            rejected("untrusted content"),
+            "Second Life refused login. Check your login details."
+        );
+    }
+
+    #[cfg(all(feature = "ios-login", target_os = "linux"))]
+    #[test]
+    fn ios_login_cannot_fall_back_to_a_test_region_on_linux() {
+        let mut store = Store::default();
+        let login = |store: &mut Store, name: &CStr| unsafe {
+            vesper_login_ios(
+                store,
+                name.as_ptr(),
+                c"synthetic".as_ptr(),
+                &[1; 16],
+                c"".as_ptr(),
+            )
+        };
+        assert!(!login(&mut store, c"Ada..Resident"));
+        assert!(store.session.is_none());
+        assert!(login(&mut store, c"Ada.Resident"));
+        assert!(!login(&mut store, c"Ben"));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !vesper_poll(&mut store) {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        let session = store.session.unwrap();
+        assert!(session.connection.closed);
+        assert_eq!(
+            session.connection.warning,
+            Some("Couldn’t connect to Second Life.")
+        );
+        assert!(session.avatar.is_none());
+        assert!(!session.inbox_pending);
+    }
 
     fn challenged() -> (Store, Receiver<String>) {
         let mut session = test_session(channel().1);
@@ -502,11 +735,36 @@ mod challenge_tests {
         session.login = Some(login);
         (
             Store {
-                local: Some(session),
+                session: Some(session),
                 ..Store::default()
             },
             code,
         )
+    }
+
+    #[test]
+    fn grant_is_private_one_shot_and_discarded_on_cancel() {
+        for cancel in [false, true] {
+            let mut session = test_session(channel().1);
+            session.trust = Some(("synthetic-grant".into(), 42));
+            let mut store = Store {
+                session: Some(session),
+                ..Store::default()
+            };
+            let mut output = [0u8; 64];
+            let take = |store: &mut Store, bytes: &mut [u8]| unsafe {
+                vesper_take_trust(store, bytes.as_mut_ptr(), bytes.len())
+            };
+            assert_eq!(take(&mut store, &mut output), 0);
+            store.session.as_mut().unwrap().connection.region = Some("test".into());
+            let snapshot = unsafe { CStr::from_ptr(super::super::vesper_snapshot(&mut store)) };
+            assert!(!snapshot.to_str().unwrap().contains("synthetic-grant"));
+            if cancel {
+                vesper_logout(&mut store);
+            }
+            assert_eq!(take(&mut store, &mut output), if cancel { 0 } else { 42 });
+            assert_eq!(take(&mut store, &mut output), 0);
+        }
     }
 
     #[test]
@@ -563,7 +821,9 @@ fn only_the_same_avatar_recovers_a_previous_conversation() {
         let mut chats = Conversations::default();
         session.poll(&mut chats);
         assert!(chats.active().is_none());
-        sender.send(LoginStep::Finished(Ok(id))).unwrap();
+        sender
+            .send(LoginStep::Finished(Ok(Accepted { id, trust: None })))
+            .unwrap();
         session.poll(&mut chats);
         chats.open(None);
         let chat = chats.active().unwrap();
@@ -574,6 +834,34 @@ fn only_the_same_avatar_recovers_a_previous_conversation() {
             assert!(chat.draft.is_empty());
             assert!(chat.messages.is_empty());
         }
+    }
+}
+
+#[test]
+fn only_transport_loss_after_entry_allows_reconnect() {
+    for (reason, entered, reconnect) in [
+        (CloseReason::TimedOut, false, false),
+        (CloseReason::Unreachable, false, false),
+        (CloseReason::TimedOut, true, true),
+        (CloseReason::Unreachable, true, true),
+        (CloseReason::Kicked("test".into()), true, false),
+        (CloseReason::ClosedBySimulator, true, false),
+        (CloseReason::LoggedOut, true, false),
+        (CloseReason::LogoutUnconfirmed, true, false),
+    ] {
+        let (sender, events) = channel();
+        let mut session = test_session(events);
+        if entered {
+            sender
+                .send(Event::Active {
+                    region: "Test".into(),
+                })
+                .unwrap();
+        }
+        sender.send(Event::Closed(reason)).unwrap();
+        assert!(session.poll(&mut Conversations::default()));
+        assert!(session.connection.closed);
+        assert_eq!(session.connection.can_reconnect, reconnect);
     }
 }
 
@@ -642,19 +930,30 @@ mod inbox_tests {
 
         sender.send(Event::FriendChanged(alex)).unwrap();
         sender
-            .send(Event::FriendChanged(entry(b, None, None, false)))
+            .send(Event::FriendChanged(entry(
+                b,
+                None,
+                Some("Beta Resident"),
+                false,
+            )))
             .unwrap();
         session.poll(&mut chats);
         let first = chats.snapshot().friends[0].person.clone();
         let second = chats.snapshot().friends[1].person.clone();
         assert_eq!(first.name, "Alex");
-        assert_eq!(second.name, b.to_string());
+        assert_eq!(second.name, "Unknown");
+        assert!(!chats.snapshot().friends[1].resolved);
         chats.open(Some(first.clone()));
         chats.edit("first".into());
         chats.open(Some(second.clone()));
         chats.edit("second".into());
         sender
-            .send(Event::FriendChanged(entry(b, None, Some("Alex"), true)))
+            .send(Event::FriendChanged(entry(
+                b,
+                Some("Alex"),
+                Some("Beta Resident"),
+                true,
+            )))
             .unwrap();
         session.poll(&mut chats);
         let snapshot = chats.snapshot();
@@ -665,6 +964,21 @@ mod inbox_tests {
         assert_eq!(
             chats.active().unwrap().peer.as_ref(),
             Some(&snapshot.friends[1].person)
+        );
+        assert_eq!(chats.active().unwrap().draft, "second");
+        sender
+            .send(Event::FriendChanged(entry(
+                b,
+                Some("Zoë Moon"),
+                Some("Beta Resident"),
+                false,
+            )))
+            .unwrap();
+        session.poll(&mut chats);
+        assert!(!chats.snapshot().friends[1].online);
+        assert_eq!(
+            chats.active().unwrap().peer.as_ref().unwrap().name,
+            "Zoë Moon"
         );
         assert_eq!(chats.active().unwrap().draft, "second");
         chats.open(Some(first));
