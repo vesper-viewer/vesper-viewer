@@ -2,6 +2,7 @@
 
 use serde::Serialize;
 use std::cmp::Reverse;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Person {
@@ -26,6 +27,7 @@ pub enum Source {
     Pending,
     Acknowledged,
     Unconfirmed,
+    Failed,
 }
 
 pub struct Pending {
@@ -40,6 +42,18 @@ pub struct Message {
     pub source: Source,
     pub text: String,
     pub timestamp: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry: Option<u64>,
+}
+
+impl Message {
+    // Unlike a conversation's message IDs, a button from another account or
+    // an earlier attempt must never match, even after returning to this chat.
+    fn refresh_retry(&mut self) {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        self.retry = matches!(self.source, Source::Unconfirmed | Source::Failed)
+            .then(|| NEXT.fetch_add(1, Ordering::Relaxed));
+    }
 }
 
 #[derive(Default, Serialize)]
@@ -164,6 +178,7 @@ impl Conversations {
             source,
             text,
             timestamp,
+            retry: None,
         });
     }
 
@@ -188,6 +203,43 @@ impl Conversations {
         } else {
             Source::Unconfirmed
         };
+        message.refresh_retry();
+    }
+
+    /// The transport refused this send before it could reach the region.
+    pub fn failed(&mut self, timestamp: i64) {
+        let pending = self.accepted(timestamp);
+        let message = &mut self.conversations[pending.conversation].messages[pending.message];
+        message.source = Source::Failed;
+        message.refresh_retry();
+    }
+
+    /// Consume a single retry from the current chat. An immediate refusal
+    /// cannot rule out delivery of an earlier attempt, so retain that status.
+    pub fn retry<T>(
+        &mut self,
+        ticket: u64,
+        send: impl FnOnce(&str) -> Option<T>,
+    ) -> Option<(T, Pending)> {
+        let conversation = self.active?;
+        let (message, row) = self.conversations[conversation]
+            .messages
+            .iter_mut()
+            .enumerate()
+            .find(|(_, row)| row.retry == Some(ticket) && row.sender.is_none())?;
+        let Some(id) = send(&row.text) else {
+            row.refresh_retry();
+            return None;
+        };
+        row.source = Source::Pending;
+        row.retry = None;
+        Some((
+            id,
+            Pending {
+                conversation,
+                message,
+            },
+        ))
     }
 
     pub fn rejected(&mut self, error: String) {
@@ -209,6 +261,10 @@ impl Conversations {
         self.friends.clear();
         for conversation in &mut self.conversations {
             conversation.typing.clear();
+            conversation
+                .messages
+                .iter_mut()
+                .for_each(Message::refresh_retry);
         }
     }
 
@@ -232,6 +288,10 @@ impl Conversations {
     pub fn open(&mut self, peer: Option<Person>) {
         let index = self.find_or_create(peer);
         self.conversations[index].unread = 0;
+        self.conversations[index]
+            .messages
+            .iter_mut()
+            .for_each(Message::refresh_retry);
         self.active = Some(index);
     }
 

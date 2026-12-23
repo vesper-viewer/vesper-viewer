@@ -72,16 +72,44 @@ private struct Bubble: View {
     let chats: Chats
     @Binding var selection: Person?
 
-    private var status: String? {
-        switch message.source {
-        case .pending: "Sending…"
-        case .acknowledged: "Received by region"
-        case .unconfirmed: "Unconfirmed · May have arrived"
-        case .system: "System"
-        case .object: "Object"
-        default: nil
+    @State private var confirmation: UInt64?
+
+    private var fill: Color {
+        if message.sender != nil { return .covePanel }
+        if message.source == .pending || message.retry != nil {
+            return Color(red: 0.27, green: 0.28, blue: 0.35)
+        }
+        return Color(red: 81/255, green: 86/255, blue: 182/255)
+    }
+
+    #if COVE_PROOF || COVE_DEVICE
+    private func retry(_ ticket: UInt64) -> some View {
+        Button {
+            if message.source == .unconfirmed {
+                confirmation = ticket
+            } else {
+                chats.retry(ticket)
+            }
+        } label: {
+            Label("Retry", systemImage: "arrow.clockwise")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Color.coveAccent)
+                .padding(.horizontal, 8)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .disabled(chats.snapshot?.connection?.closed != false)
+        .alert("Send again?", isPresented: Binding(
+            get: { confirmation != nil },
+            set: { if !$0 { confirmation = nil } }
+        ), presenting: confirmation) { confirmed in
+            Button("Cancel", role: .cancel) {}
+            Button("Send again") { chats.retry(confirmed) }
+        } message: { _ in
+            Text("This message may have arrived. Sending it again could create a duplicate.")
         }
     }
+    #endif
 
     @ViewBuilder
     private func speaker(_ person: Person) -> some View {
@@ -115,7 +143,7 @@ private struct Bubble: View {
         let mine = message.sender == nil
         HStack(spacing: 0) {
             if mine { Spacer(minLength: 32) }
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: mine ? .trailing : .leading, spacing: 4) {
                 if nearby, let sender = message.sender {
                     speaker(sender)
                         .font(.footnote.weight(.semibold))
@@ -127,14 +155,19 @@ private struct Bubble: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 13)
                     .padding(.vertical, 9)
-                    .background(mine ? Color(red: 81/255, green: 86/255, blue: 182/255) : .covePanel,
+                    .background(fill,
                                 in: UnevenRoundedRectangle(topLeadingRadius: mine ? 18 : 4,
                                                            bottomLeadingRadius: 18,
                                                            bottomTrailingRadius: mine ? 4 : 18,
                                                            topTrailingRadius: 18))
                     .accessibilityLabel(mine ? "You, \(message.text)" : message.text)
-                if let status {
-                    Text(status).font(.caption).foregroundStyle(Color.coveSecondary)
+                    .accessibilityValue(message.delivery)
+                #if COVE_PROOF || COVE_DEVICE
+                if let ticket = message.retry { retry(ticket) }
+                #endif
+                if message.source == .object || message.source == .system {
+                    Text(message.source == .object ? "Object" : "System")
+                        .font(.caption).foregroundStyle(Color.coveSecondary)
                         .padding(.horizontal, 8)
                 }
             }

@@ -29,16 +29,27 @@ struct Friend: Decodable {
 struct Message: Decodable, Identifiable {
     let id: UInt64
     enum Source: String, Decodable {
-        case sample, avatar, object, system, pending, acknowledged, unconfirmed
+        case sample, avatar, object, system, pending, acknowledged, unconfirmed, failed
     }
     let source: Source
     let sender: Person?
     let text: String
     let timestamp: TimeInterval
+    let retry: UInt64?
+
+    var delivery: String {
+        switch source {
+        case .pending: "Sending"
+        case .acknowledged: "Received by region"
+        case .unconfirmed: "Unconfirmed"
+        case .failed: "Not sent"
+        default: ""
+        }
+    }
 
     var preview: String {
         switch source {
-        case .pending: "Sending · \(text)"
+        case .failed: "Not sent · \(text)"
         case .unconfirmed: "Unconfirmed · \(text)"
         case .system: "System · \(text)"
         case .object: "Object · \(text)"
@@ -228,6 +239,11 @@ final class Chats {
 
     func send() {
         vesper_send(store)
+        refresh()
+    }
+
+    func retry(_ ticket: UInt64) {
+        vesper_retry(store, ticket)
         refresh()
     }
 

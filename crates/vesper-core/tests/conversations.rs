@@ -246,3 +246,83 @@ fn incoming_account_name_cannot_replace_a_resolved_friend_or_move_another_chat()
     assert_eq!(snapshot.active.unwrap().peer.as_ref(), Some(&display));
     assert_eq!(snapshot.active.unwrap().draft, "keep this");
 }
+
+#[test]
+fn retry_keeps_one_row_and_rejects_stale_actions() {
+    use vesper_core::Source;
+    let mut chats = Conversations::default();
+    let peer = person("a", "Alex");
+    let text = "  again 🌊\n";
+    chats.open(Some(peer.clone()));
+    chats.edit(text.into());
+    let first = chats.accepted(20);
+    chats.edit(text.into());
+    let second = chats.accepted(21);
+    chats.settle(first, false);
+    chats.settle(second, true);
+    chats.edit("next message".into());
+    let ticket = |c: &Conversations| c.active().unwrap().messages[0].retry.unwrap();
+    let stale = ticket(&chats);
+    let reject = |c: &mut Conversations, token| {
+        assert!(c.retry::<()>(token, |_| panic!("stale retry")).is_none());
+    };
+    chats.open(None);
+    chats.edit("nearby draft".into());
+    chats.failed(22);
+    let nearby = ticket(&chats);
+    reject(&mut chats, stale);
+    chats.open(Some(person("b", "Alex")));
+    reject(&mut chats, stale);
+    chats.open(Some(peer.clone()));
+    reject(&mut chats, stale);
+    reject(&mut chats, nearby);
+    let previous = ticket(&chats);
+    chats.disconnected();
+    reject(&mut chats, previous);
+    let current = ticket(&chats);
+    let mut other = Conversations::default();
+    other.open(Some(peer.clone()));
+    other.edit(text.into());
+    other.failed(20);
+    reject(&mut other, current);
+    assert!(chats.retry::<()>(current, |_| None).is_none());
+    reject(&mut chats, current);
+    assert_eq!(
+        chats.active().unwrap().messages[0].source,
+        Source::Unconfirmed
+    );
+    let retry = ticket(&chats);
+    let (_, pending) = chats
+        .retry(retry, |original| {
+            assert_eq!(original, text);
+            Some(())
+        })
+        .unwrap();
+    reject(&mut chats, retry);
+    assert_eq!(chats.active().unwrap().messages[0].source, Source::Pending);
+    chats.open(None);
+    chats.settle(pending, false);
+    let (_, near) = chats
+        .retry(ticket(&chats), |s| {
+            assert_eq!(s, "nearby draft");
+            Some(())
+        })
+        .unwrap();
+    chats.open(Some(peer));
+    chats.settle(near, true);
+    reject(&mut chats, retry);
+    let (_, pending) = chats.retry(ticket(&chats), |_| Some(())).unwrap();
+    chats.settle(pending, true);
+    let active = chats.active().unwrap();
+    assert_eq!(active.draft, "next message");
+    assert_eq!(active.messages.len(), 2);
+    assert_eq!(active.messages[0].timestamp, 20);
+    assert_eq!(active.messages[0].id, 1);
+    assert_eq!(active.messages[1].id, 2);
+    assert!(
+        active
+            .messages
+            .iter()
+            .all(|m| m.source == Source::Acknowledged && m.retry.is_none() && m.text == text)
+    );
+}
