@@ -19,6 +19,7 @@ void vesper_edit(VesperStore *store, const uint8_t *bytes, size_t length);
 bool vesper_login(VesperStore *store, const char *username, const char *password, bool https);
 bool vesper_needs_code(const VesperStore *store);
 bool vesper_verify(VesperStore *store, const char *code);
+void vesper_start_inbox(VesperStore *store);
 bool vesper_poll(VesperStore *store);
 void vesper_profile(VesperStore *store, uint64_t message);
 void vesper_send(VesperStore *store);

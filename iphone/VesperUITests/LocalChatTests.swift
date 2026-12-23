@@ -16,9 +16,14 @@ final class LocalChatTests: XCTestCase {
             throw XCTSkip("Requires the local OpenSimulator walkthrough.")
         }
         app.launchEnvironment["COVE_LOCAL"] = "1"
+        app.launchEnvironment["COVE_HOLD_LOGIN"] = "1"
         app.launch()
         assertEmptyForm()
         capture("local-login")
+        cancelAcceptedLogin(password)
+        app.launchEnvironment["COVE_HOLD_LOGIN"] = nil
+        relaunch()
+        capture("local-cancel-relaunched")
         enter(password)
         XCTAssertTrue(nearby.waitForExistence(timeout: 75))
         let friend = app.buttons.matching(NSPredicate(
@@ -36,13 +41,7 @@ final class LocalChatTests: XCTestCase {
         app.buttons["Back to chats"].tap()
         XCTAssertTrue(app.staticTexts["0 unread"].waitForExistence(timeout: 5))
         signOut()
-        app.launchEnvironment["COVE_HOLD_LOGIN"] = "1"
         relaunch()
-        cancelAcceptedLogin(password)
-        app.launchEnvironment["COVE_HOLD_LOGIN"] = nil
-        relaunch()
-        capture("local-cancel-relaunched")
-
         enter(password)
         XCTAssertTrue(nearby.waitForExistence(timeout: 75))
         XCTAssertTrue(friend.waitForExistence(timeout: 30))

@@ -64,6 +64,7 @@ pub(super) struct Session {
     login: Option<Receiver<LoginStep>>,
     reply: Option<Sender<String>>,
     cancelled: bool,
+    inbox_pending: bool,
     events: Receiver<Event>,
     pending: HashMap<SendId, Pending>,
     typing: Option<Target>,
@@ -159,6 +160,7 @@ impl Session {
             login: Some(login),
             reply: None,
             cancelled: false,
+            inbox_pending: false,
             events,
             connection: Connection::default(),
             pending: HashMap::new(),
@@ -210,7 +212,7 @@ impl Session {
             match event {
                 Event::Active { region } => {
                     self.connection.region = Some(region);
-                    self.connection.offline_unconfirmed = self.client.start_inbox().is_err();
+                    self.inbox_pending = true;
                 }
                 Event::Friends(entries) => {
                     self.connection.friends_available = entries.is_some();
@@ -273,6 +275,7 @@ impl Session {
                     }
                 }
                 Event::Closed(reason) => {
+                    self.inbox_pending = false;
                     chats.disconnected();
                     self.typing = None;
                     let warning = match reason {
@@ -360,6 +363,19 @@ pub(super) unsafe extern "C" fn vesper_verify(store: &mut Store, code: *const c_
         })
 }
 
+// Retrieval can remove stored IMs. Region entry alone does not mean Cove accepted the login.
+#[expect(unsafe_code)]
+#[unsafe(no_mangle)]
+pub(super) extern "C" fn vesper_start_inbox(store: &mut Store) {
+    if let Some(session) = &mut store.local
+        && !session.cancelled
+        && std::mem::take(&mut session.inbox_pending)
+    {
+        session.connection.offline_unconfirmed = session.client.start_inbox().is_err();
+        session.poll(&mut store.chats);
+    }
+}
+
 #[expect(unsafe_code)]
 #[unsafe(no_mangle)]
 pub(super) extern "C" fn vesper_poll(store: &mut Store) -> bool {
@@ -438,6 +454,7 @@ fn test_session(events: Receiver<Event>) -> Session {
         login: None,
         reply: None,
         cancelled: false,
+        inbox_pending: false,
         events,
         pending: HashMap::new(),
         typing: None,

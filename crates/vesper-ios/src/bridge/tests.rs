@@ -25,6 +25,13 @@ fn wait(store: &mut Store, check: impl Fn(&Value) -> bool) -> Value {
 }
 
 fn login(name: &CStr, password: &CStr) -> Store {
+    let mut store = begin_login(name, password);
+    wait(&mut store, |s| s["connection"]["region"] == "Welcome Area");
+    vesper_start_inbox(&mut store);
+    store
+}
+
+fn begin_login(name: &CStr, password: &CStr) -> Store {
     let mut store = Store::default();
     assert!(unsafe { vesper_login(&mut store, name.as_ptr(), password.as_ptr(), false) });
     store
@@ -113,9 +120,7 @@ fn local_chat() {
     std::io::stdin().read_line(&mut input).unwrap();
     let password = CString::new(input.trim()).unwrap();
     let mut a = login(c"Ada Resident", &password);
-    wait(&mut a, |s| s["connection"]["region"] == "Welcome Area");
     let mut b = login(c"Ben", &password);
-    wait(&mut b, |s| s["connection"]["region"] == "Welcome Area");
     vesper_nearby(&mut a);
     vesper_nearby(&mut b);
     let ada = exchange(&mut a, &mut b, "Ada nearby 🌊");
@@ -186,7 +191,7 @@ fn local_chat() {
     drop(a);
     wait_for_removal(&ada, 1);
     let mut fresh = login(c"Ada", &password);
-    let ready = wait(&mut fresh, |s| s["connection"]["region"] == "Welcome Area");
+    let ready = snapshot(&mut fresh);
     assert!(ready["active"].is_null());
     assert_eq!(ready["recent"], serde_json::json!([]));
     vesper_nearby(&mut fresh);
@@ -197,7 +202,7 @@ fn local_chat() {
     logout(&mut fresh);
     wait_for_removal(&ada, 2);
     println!("Fresh sign-in had no prior messages, draft or profile. Both sessions removed.");
-    let mut refused = login(c"Ada", c"wrong");
+    let mut refused = begin_login(c"Ada", c"wrong");
     let state = wait(&mut refused, |s| s["connection"]["closed"] == true);
     assert!(
         state["connection"]["warning"]
@@ -279,6 +284,22 @@ fn friends() {
         });
     }
     edit(&mut ben, "keep this");
+    // A late login can reach the region while Cove is still deciding whether to accept it.
+    let mut cancelled = begin_login(c"Ada", &password);
+    wait(&mut cancelled, |s| s["connection"]["region"].is_string());
+    wait(&mut ben, |s| s["friends"][0]["online"] == true);
+    vesper_logout(&mut cancelled);
+    vesper_start_inbox(&mut cancelled); // A stale view task must also have no effect.
+    wait(&mut cancelled, |s| s["connection"]["closed"] == true);
+    wait_for_removal(peer, 1);
+    wait(&mut ben, |s| s["friends"][0]["online"] == false);
+    let requests = std::fs::read_to_string("/tmp/inbox.log").unwrap();
+    assert!(
+        !requests.contains(peer["id"].as_str().unwrap()),
+        "{requests}"
+    );
+    drop(cancelled);
+
     let mut ada = login(c"Ada", &password);
     let state = wait(&mut ben, |s| s["friends"][0]["online"] == true);
     assert_eq!(state["friends"][0]["person"], *peer);
@@ -304,7 +325,7 @@ fn friends() {
     println!("Two stored IMs from {sender} with original times: {lines:?}");
     logout(&mut ada);
     assert_eq!(snapshot(&mut ada)["friends"], serde_json::json!([]));
-    wait_for_removal(peer, 1);
+    wait_for_removal(peer, 2);
     wait(&mut ben, |s| s["friends"][0]["online"] == false);
     let mut fresh = login(c"Ada", &password);
     wait(&mut fresh, |s| s["friends"][0]["person"] == *sender);

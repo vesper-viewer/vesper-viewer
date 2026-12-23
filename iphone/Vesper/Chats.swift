@@ -152,6 +152,11 @@ final class Chats {
         needsCode = false
     }
 
+    func startInbox() {
+        vesper_start_inbox(store)
+        refresh()
+    }
+
     func poll() async {
         try? await Task.sleep(for: .milliseconds(100))
         if vesper_poll(store) { refresh() }

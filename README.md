@@ -10,7 +10,9 @@ Debug and Release open the illustrated Cove welcome screen with sign-in disabled
 
 In the HTTPS walkthrough, the simulator prompts for a six-digit code only when the server requests one. Enter the code including any leading zeros. A rejected code ends the attempt. The app never saves it.
 
-In local mode, tap a speaker’s name in Nearby to view their profile or open an IM. Each conversation keeps its own draft until you send it or sign out. Acknowledgements confirm that the region received a message. The recipient may still be offline. The Friends row shows the roster and presence reported by the region. Tap a friend to open their IM. Stored IMs arrive in the same conversation when you sign back in, if the region supports offline storage.
+In local mode, tap a speaker’s name in Nearby to view their profile or open an IM. Each conversation keeps its own draft until you send it or sign out. Acknowledgements confirm that the region received a message. The recipient may still be offline. The Friends row shows the roster and presence reported by the region. Tap a friend to open their IM.
+
+If the region supports offline storage, Cove requests stored IMs when Chats opens after sign-in. A cancelled login leaves them on the region. The test region delivers each stored IM only once. Cove holds messages in memory for the current session. Signing out or closing the app clears that history, including unread messages.
 
 In the Proof walkthrough, Vesper saves one accepted login in the iPhone Keychain and signs in automatically on relaunch. Only that iPhone can read the item while unlocked. A failed attempt saves nothing. If you cancel and the service accepts the login later, Vesper closes that session. **Sign out** removes the saved login and returns to an empty form.
 
