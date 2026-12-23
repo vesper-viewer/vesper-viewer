@@ -30,7 +30,7 @@ Check the test result and open every screenshot in `$out/screens`. The export ma
 - In **username-keyboard**, check that the software keyboard is visible and the username stays above it. Check that the form keeps typed input after a trip to the Home Screen. iOS hides typed passwords in screenshots.
 - Check that the sample login identifies test accounts. Reject a login and relaunch. Check that the form is empty. Accept a login and relaunch. Check that the sample session opens without a tap.
 - Tap **Sign out**. Check that the session closes and the form stays empty both immediately and after relaunch.
-- Cancel a pending login before choosing **Finish sample login**. Check that the late session closes and the app saves nothing. Cancel automatic login, enter another sample account and confirm that the new username appears on relaunch.
+- Cancel a pending login before choosing **Finish sample login**. Check that the late session closes and the app saves nothing. Cancel automatic login, check **Sign out** in **cancelled-automatic**, sign out and relaunch to confirm the empty form. Separately, cancel automatic login, enter another sample account and confirm that the new username appears on relaunch.
 - Check that Friends sits above IMs. In **chats**, check online first, then alphabetical full display names in each group with Unknown last. In **read** and **recent-reply**, check that Theo resolves, moves online then offline, counts change and recent IM order stays put. Open each Mira Vale and check only the right one has the draft.
 - Type an IM draft, switch to Nearby and type a different reply. Check the speaker labels, bubble shapes, keyboard and bottom tabs.
 - Return through the friend row. Check that the IM draft survived and that the reply updates the recent conversation.
@@ -48,7 +48,7 @@ Run `scripts/test-login-identity` on macOS. It compiles the Swift login state an
 
 ## Unsigned iPhone build
 
-Only Debug for `iphoneos` connects to Second Life. Proof and the UI tests require the simulator. With the Rust `aarch64-apple-ios` target available, check the device build separately. Use a disposable toolchain copy if the target is missing. Keep signing off. Do not install or run the app on a device.
+Only Debug for `iphoneos` connects to Second Life. Proof and the UI tests require the simulator. With the Rust `aarch64-apple-ios` target available, check the device build separately. Use a disposable toolchain copy if the target is missing. This check ends with the unsigned build. Signing, installation and physical device checks are separate.
 
 ```sh
 for configuration in Debug Release; do

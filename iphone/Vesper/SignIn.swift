@@ -14,13 +14,14 @@ final class SignIn {
         case unavailable
         #endif
         case starting, ready, connecting, cancelling, failed(String)
-        case signedIn(Logout, warning: String?)
+        case signedIn(warning: String?)
         case signingOut
     }
 
     var credentials = Credentials()
     private(set) var phase: Phase
     private var savedLogin = false
+    private var closeSession: Logout?
     private let keychain: Keychain
     private let login: Login?
     private let saveLogin: (@MainActor (Credentials) throws -> Void)?
@@ -53,6 +54,14 @@ final class SignIn {
         }
     }
 
+    var canSignOut: Bool {
+        switch phase {
+        case .signedIn: true
+        case .ready, .failed: savedLogin
+        default: false
+        }
+    }
+
     var canSubmit: Bool {
         switch phase {
         case .ready, .failed:
@@ -68,6 +77,7 @@ final class SignIn {
                 phase = .ready
                 return
             }
+            savedLogin = true
             credentials.username = saved.username
             connect(saved)
         } catch {
@@ -111,15 +121,16 @@ final class SignIn {
                 phase = .ready
                 return
             }
+            closeSession = logout
             credentials = Credentials()
             do {
                 if let saveLogin { try saveLogin(submitted) }
                 else { try keychain.save(submitted) }
                 savedLogin = true
-                phase = .signedIn(logout, warning: nil)
+                phase = .signedIn(warning: nil)
             } catch {
                 savedLogin = false
-                phase = .signedIn(logout, warning: "Couldn’t save your login on this iPhone.")
+                phase = .signedIn(warning: "Couldn’t save your login on this iPhone.")
             }
         }
     }
@@ -132,16 +143,21 @@ final class SignIn {
     #endif
 
     func signOut() {
-        guard case .signedIn(let logout, _) = phase else { return }
+        guard canSignOut else { return }
         do {
             try keychain.remove()
         } catch {
-            phase = .signedIn(logout, warning: "Couldn’t remove your saved login. Try signing out again.")
+            let message = "Couldn’t remove your saved login. Try signing out again."
+            if case .signedIn = phase { phase = .signedIn(warning: message) }
+            else { phase = .failed(message) }
             return
         }
+        credentials = Credentials()
+        savedLogin = false
         phase = .signingOut
         Task {
-            await logout(.signOut)
+            await closeSession?(.signOut)
+            closeSession = nil
             phase = .ready
         }
     }

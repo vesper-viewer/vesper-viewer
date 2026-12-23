@@ -19,7 +19,7 @@ struct SampleSignIn: View {
     var body: some View {
         VStack {
             switch signIn.phase {
-            case .signedIn(_, let warning):
+            case .signedIn(let warning):
                 Text("Sample login accepted")
                 Text(sample.username)
                 if let warning { Text(warning) }

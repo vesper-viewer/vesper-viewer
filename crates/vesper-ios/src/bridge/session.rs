@@ -265,9 +265,7 @@ impl Session {
                         self.trust = trust;
                     }
                     self.avatar = Some(id);
-                    if let Some((previous, history)) = self.returning.take()
-                        && previous == id
-                    {
+                    if let Some((_, history)) = self.returning.take_if(|(owner, _)| *owner == id) {
                         *chats = history;
                     }
                     // Logout can precede the worker starting its login.
@@ -501,7 +499,7 @@ fn begin(store: &mut Store, username: &CStr, password: &CStr, service: Service) 
     if password.is_empty() {
         return false;
     }
-    let mut session = Session::start(
+    let session = Session::start(
         Credentials {
             first_name: first.into(),
             last_name: last.into(),
@@ -509,17 +507,18 @@ fn begin(store: &mut Store, username: &CStr, password: &CStr, service: Service) 
         },
         service,
     );
-    // Keep the previous snapshot out of reach until the new grant identifies its owner.
+    replace_session(store, session);
+    true
+}
+
+fn replace_session(store: &mut Store, mut session: Session) {
     if let Some(previous) = store.session.take() {
         let history = std::mem::take(&mut store.chats);
-        // A failed login has no avatar of its own. Keep the last authenticated history.
         session.returning = previous
-            .avatar
-            .map(|id| (id, history))
-            .or(previous.returning);
+            .returning
+            .or_else(|| previous.avatar.map(|id| (id, history)));
     }
     store.session = Some(session);
-    true
 }
 
 #[expect(unsafe_code)]
@@ -558,6 +557,7 @@ pub(super) extern "C" fn vesper_start_inbox(store: &mut Store) {
         && !session.cancelled
         && std::mem::take(&mut session.inbox_pending)
     {
+        session.returning = None;
         session.connection.offline_unconfirmed = session.client.start_inbox().is_err();
         session.poll(&mut store.chats);
     }
@@ -833,6 +833,62 @@ fn only_the_same_avatar_recovers_a_previous_conversation() {
         } else {
             assert!(chat.draft.is_empty());
             assert!(chat.messages.is_empty());
+        }
+    }
+}
+
+#[test]
+fn only_a_committed_account_switch_discards_the_previous_chat() {
+    let owner = Uuid::from_u128(1);
+    let other = Uuid::from_u128(2);
+    enum Switch {
+        CancelEarly,
+        CancelLate,
+        Accept,
+    }
+    for action in [Switch::CancelEarly, Switch::CancelLate, Switch::Accept] {
+        let mut store = Store::default();
+        let mut previous = test_session(channel().1);
+        previous.avatar = Some(owner);
+        store.session = Some(previous);
+        store.chats.open(None);
+        store.chats.edit("private draft".into());
+        store.chats.record(None, None, "previous".into(), 1);
+
+        for id in [other, owner] {
+            let (sender, login) = channel();
+            let (events, receiver) = channel();
+            let mut session = test_session(receiver);
+            session.login = Some(login);
+            replace_session(&mut store, session);
+            if id == other && matches!(action, Switch::CancelEarly) {
+                vesper_logout(&mut store);
+            }
+            sender
+                .send(LoginStep::Finished(Ok(Accepted { id, trust: None })))
+                .unwrap();
+            events
+                .send(Event::Active {
+                    region: "test".into(),
+                })
+                .unwrap();
+            vesper_poll(&mut store);
+            if id == other {
+                assert!(store.chats.active().is_none());
+                if matches!(action, Switch::CancelLate) {
+                    vesper_logout(&mut store);
+                }
+                vesper_start_inbox(&mut store);
+                events.send(Event::Closed(CloseReason::LoggedOut)).unwrap();
+                vesper_poll(&mut store);
+            }
+        }
+        if matches!(action, Switch::Accept) {
+            assert!(store.chats.active().is_none());
+        } else {
+            let chat = store.chats.active().expect("original chat");
+            assert_eq!(chat.draft, "private draft");
+            assert_eq!(chat.messages[0].text, "previous");
         }
     }
 }

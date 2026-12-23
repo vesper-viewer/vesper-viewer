@@ -92,7 +92,7 @@ private final class ChatSession {
         }
         #endif
         return { exit in
-            self.notice = await chats.logout()
+            self.notice = chats.snapshot?.connection?.closed == true ? nil : await chats.logout()
             switch exit {
             case .cancelled: self.chats = previous
             case .signOut: self.chats = nil
@@ -139,7 +139,7 @@ struct SessionView: View {
     var body: some View {
         VStack(spacing: 0) {
             switch signIn.phase {
-            case .signedIn(_, let warning):
+            case .signedIn(let warning):
                 if let chats = session.chats {
                     HStack {
                         #if COVE_PROOF

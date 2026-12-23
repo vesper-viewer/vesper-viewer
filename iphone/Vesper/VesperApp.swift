@@ -119,6 +119,10 @@ struct Welcome: View {
                     Button("Cancel", action: signIn.cancel)
                         .frame(minHeight: 44)
                 }
+                if signIn.canSignOut {
+                    Button("Sign out", action: signIn.signOut)
+                        .frame(minHeight: 44)
+                }
                 if let notice {
                     Text(notice)
                         .foregroundStyle(Color.coveSecondary).font(.footnote)

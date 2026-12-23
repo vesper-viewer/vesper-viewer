@@ -24,7 +24,7 @@ Switching apps keeps the current login, verification prompt or chat open. iOS ca
 
 Messages and drafts stay in memory for the same avatar across a normal background and return. Cove never resends them automatically. Signing out, changing accounts or ending the process clears that history, including unread messages.
 
-Vesper saves an accepted login in the iPhone Keychain and signs in automatically on relaunch. Second Life and the simulator tests use separate Keychain items. Only that iPhone can read the item while unlocked. A failed attempt saves nothing. If you cancel and the service accepts the login later, Vesper closes that session. **Sign out** removes the saved login and returns to an empty form.
+Vesper saves an accepted login in the iPhone Keychain and signs in automatically on relaunch. Second Life and the simulator tests use separate Keychain items. Only that iPhone can read the item while unlocked. A failed attempt saves nothing. If you cancel and the service accepts the login later, Vesper closes that session. **Sign out** removes the saved login and returns to an empty form. It stays available after a failed or cancelled automatic login. Cancelling a switch to a different account keeps your previous conversations and drafts private until you sign back in as the same avatar.
 
 The Rust library `vesper-core` owns conversations, drafts and unread counts. SwiftUI reads snapshots through `vesper-ios` and sends actions back to Rust. IMs and Nearby use one conversation view and composer.
 

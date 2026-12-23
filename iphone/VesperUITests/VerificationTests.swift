@@ -100,6 +100,7 @@ final class VerificationTests: XCTestCase {
         answer()
         XCTAssertTrue(refused.waitForExistence(timeout: 75))
         XCTAssertFalse(composer.exists)
+        XCTAssertTrue(app.buttons["Sign out"].exists)
         capture("reconnect-refused")
         let field = app.secureTextFields["Password"]
         field.tap()

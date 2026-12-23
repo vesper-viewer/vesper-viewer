@@ -42,9 +42,16 @@ struct CheckLogin {
         await finish(returning)
         guard case .signedIn = returning.phase else { fatalError("Expected new login") }
         precondition(fixture.requests == 2)
+        returning.connectionLost()
+        fixture.vendor = nil
+        returning.start()
+        await finish(returning)
+        guard case .failed = returning.phase else { fatalError("Expected failed reconnect") }
+        precondition(returning.canSignOut && keychain.saved != nil)
         returning.signOut()
         while case .signingOut = returning.phase { await Task.yield() }
         precondition(keychain.saved == nil && fixture.logouts == 1)
+        precondition(!returning.canSignOut && returning.credentials.username.isEmpty)
         print("Unavailable, changed identifier, saved login, both requests and sign-out passed.")
     }
 
