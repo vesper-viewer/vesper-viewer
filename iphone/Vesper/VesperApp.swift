@@ -4,17 +4,21 @@ import SwiftUI
 
 @main
 struct VesperApp: App {
+    @State private var signIn = SignIn(login: nil)
+
     var body: some Scene {
         WindowGroup {
             Group {
                 #if COVE_PROOF
                 if let scene = ProcessInfo.processInfo.environment["COVE_SAMPLE"] {
                     SampleChats(scene: scene)
+                } else if let service = ProcessInfo.processInfo.environment["SIGN_IN_SAMPLE"] {
+                    SampleSignIn(id: service)
                 } else {
-                    Welcome()
+                    Welcome(signIn: signIn)
                 }
                 #else
-                Welcome()
+                Welcome(signIn: signIn)
                 #endif
             }
             .foregroundStyle(.white)
@@ -49,6 +53,11 @@ extension Color {
 }
 
 struct Welcome: View {
+    @Bindable var signIn: SignIn
+    @FocusState private var focus: Field?
+
+    private enum Field { case username, password }
+
     var body: some View {
         ScrollView {
             VStack(spacing: 0) {
@@ -62,16 +71,50 @@ struct Welcome: View {
                     .font(.title3.weight(.semibold))
                     .padding(.bottom, 22)
                 VStack(spacing: 12) {
-                    Label("Username", systemImage: "person")
-                    Label("Password", systemImage: "lock")
+                    field("person") {
+                        TextField("Username", text: $signIn.credentials.username, prompt: prompt("Username"))
+                            .textContentType(.username)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .submitLabel(.next)
+                            .focused($focus, equals: .username)
+                            .onSubmit { focus = .password }
+                    }
+                    field("lock") {
+                        SecureField("Password", text: $signIn.credentials.password, prompt: prompt("Password"))
+                            .textContentType(.password)
+                            .submitLabel(.go)
+                            .focused($focus, equals: .password)
+                            .onSubmit(submit)
+                    }
                 }
-                .labelStyle(FieldStyle())
-                Label("Log in", systemImage: "arrow.right")
-                    .labelStyle(LoginStyle())
-                    .padding(.top, 23)
-                Text("Sign-in is unavailable in this build.")
-                    .foregroundStyle(Color.coveSecondary).font(.footnote)
-                    .padding(.top, 14)
+                .disabled(signIn.isConnecting)
+                Button(action: submit) {
+                    HStack(spacing: 12) {
+                        Text("Log in")
+                        if signIn.isConnecting {
+                            ProgressView().tint(.coveBase)
+                        } else {
+                            Image(systemName: "arrow.right")
+                        }
+                    }
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(Color.coveBase)
+                    .frame(maxWidth: .infinity, minHeight: 54)
+                    .background(Color.coveAccent, in: RoundedRectangle(cornerRadius: 15))
+                }
+                .buttonStyle(.plain)
+                .disabled(!signIn.canSubmit)
+                .padding(.top, 23)
+                if case .connecting = signIn.phase {
+                    Button("Cancel", action: signIn.cancel)
+                        .frame(minHeight: 44)
+                }
+                if let notice {
+                    Text(notice)
+                        .foregroundStyle(Color.coveSecondary).font(.footnote)
+                        .padding(.top, 14)
+                }
             }
             .padding(.horizontal, 24)
             .padding(.bottom, 24)
@@ -87,33 +130,35 @@ struct Welcome: View {
                 ], startPoint: .top, endPoint: .bottom))
                 .ignoresSafeArea()
         }
+        .scrollDismissesKeyboard(.interactively)
+        .onAppear(perform: signIn.start)
     }
-}
 
-private struct FieldStyle: LabelStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: 12) {
-            configuration.icon.frame(width: 20)
-            configuration.title
+    private var notice: String? {
+        switch signIn.phase {
+        case .unavailable: "Sign-in is unavailable in this build."
+        case .cancelling: "Cancelling login…"
+        case .failed(let message): message
+        default: nil
         }
-        .foregroundStyle(Color.coveSecondary)
+    }
+
+    private func submit() {
+        focus = nil
+        signIn.submit()
+    }
+
+    private func prompt(_ text: String) -> Text {
+        Text(text).foregroundColor(.coveSecondary)
+    }
+
+    private func field(_ icon: String, @ViewBuilder input: () -> some View) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon).frame(width: 20)
+                .foregroundStyle(Color.coveSecondary).accessibilityHidden(true)
+            input().frame(minHeight: 54)
+        }
         .padding(.horizontal, 16)
-        .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
         .background(Color.covePanel, in: RoundedRectangle(cornerRadius: 15))
-    }
-}
-
-private struct LoginStyle: LabelStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: 12) {
-            configuration.title
-            configuration.icon
-        }
-        .font(.body.weight(.semibold))
-        .foregroundStyle(Color.coveBase)
-        .frame(maxWidth: .infinity, minHeight: 54)
-        .background(Color.coveAccent, in: RoundedRectangle(cornerRadius: 15))
-        .accessibilityAddTraits(.isButton)
-        .disabled(true)
     }
 }
