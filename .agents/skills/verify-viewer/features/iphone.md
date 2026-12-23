@@ -62,6 +62,6 @@ xcrun vtool -show-build "$products/Release-iphoneos/Vesper.app/Vesper"
 xcrun nm "$products/Release-iphoneos/Vesper.app/Vesper" | grep ' _vesper_'
 ```
 
-Check both bundles for iOS arm64, version `0.1.0`, build `1` and no signature. Release must have no login or sample symbols. The Debug check requires calls to iOS login, verification, inbox retrieval, polling, sending, retry and logout. It checks calls to the vendor identifier API, hash helper and engine, the login address and the Keychain service and rejects sample and local login entry points. As a negative control, run the same script against Debug from `b18d7f2`. It must reject the disabled welcome screen.
+Check both bundles for iOS arm64, version `0.1.0`, build `1` and no signature. Release must have no login or sample symbols. The Debug check requires calls to iOS login, verification, inbox retrieval, history paging and clearing, polling, sending, retry and logout. It checks calls to the vendor identifier API, hash helper and engine, the login address and the Keychain service and rejects sample and local login entry points. As a negative control, run the same script against Debug from `b18d7f2`. It must reject the disabled welcome screen.
 
 The simulator exercises the shared session with synthetic accounts. Inspecting device code cannot confirm service acceptance, actual delivery or performance on a phone.

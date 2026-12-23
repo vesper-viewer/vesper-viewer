@@ -67,6 +67,7 @@ struct Recent: Decodable {
 struct Conversation: Decodable {
     let peer: Person?
     let messages: [Message]
+    let earlier: Bool
     var draft: String
     var error: String?
     let typing: [Person]
@@ -94,6 +95,9 @@ struct Snapshot: Decodable {
     let connection: Connection?
     var friends: [Friend]
     let recent: [Recent]
+    let unread: Int
+    let more: Bool
+    let historyWarning: String?
     var active: Conversation?
 }
 
@@ -129,6 +133,16 @@ final class Chats {
 
     func nearby() {
         vesper_nearby(store)
+        refresh()
+    }
+
+    func earlier() {
+        vesper_earlier(store)
+        refresh()
+    }
+
+    func moreChats() {
+        vesper_more_chats(store)
         refresh()
     }
 
@@ -206,7 +220,34 @@ final class Chats {
     }
 
     func startInbox() {
-        vesper_start_inbox(store)
+        vesper_start_inbox(store, historyDirectory() ?? "")
+        refresh()
+    }
+
+    private func historyDirectory() -> String? {
+        #if COVE_PROOF
+        if ProcessInfo.processInfo.environment["COVE_HISTORY_UNAVAILABLE"] == "1" { return nil }
+        #endif
+        var folder = URL.applicationSupportDirectory.appending(path: "DirectMessages", directoryHint: .isDirectory)
+        do {
+            try FileManager.default.createDirectory(
+                at: folder, withIntermediateDirectories: true,
+                attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
+            )
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try folder.setResourceValues(values)
+            guard try folder.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true else {
+                return nil
+            }
+            return folder.path(percentEncoded: false)
+        } catch {
+            return nil
+        }
+    }
+
+    func clearHistory() {
+        vesper_clear_history(store)
         refresh()
     }
 

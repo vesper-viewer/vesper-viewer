@@ -10,5 +10,5 @@ cargo build --locked -p vesper-ios --features ios-login-proof --target-dir targe
 xcrun swiftc -swift-version 6 -D COVE_DEVICE -Xcc -DCOVE_IDENTITY_TEST \
   -import-objc-header iphone/Vesper/Bridge.h iphone/Vesper/LoginIdentifier.swift \
   iphone/Vesper/SignIn.swift scripts/CheckLogin.swift target/debug/libvesper_ios.a \
-  -framework Security -framework SystemConfiguration -o "$out/check-login"
+  -lsqlite3 -framework Security -framework SystemConfiguration -o "$out/check-login"
 "$out/check-login"

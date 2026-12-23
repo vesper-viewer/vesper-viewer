@@ -175,14 +175,19 @@ def main():
             run("docker", "cp", binary, region + ":/tmp/probe")
             run("docker", "exec", "-i", region, "/tmp/probe", "--ignored", "--exact",
                 f"bridge::tests::{test}", "--nocapture", data=password + "\n")
-        check_removals(region, "Ada", 3 if args.iphone else 4 if args.friends else 2)
-        check_removals(region, "Ben", 1)
+        check_removals(region, "Ada", 6 if args.iphone else 4 if args.friends else 2)
+        check_removals(region, "Ben", 4 if args.iphone else 1)
         if args.friends or args.iphone:
             records = output("docker", "exec", region, "cat", "/tmp/inbox.log").splitlines()
-            counts = [2, 0] if args.iphone else [2, 1, 0]
-            assert records == ["Ready", f"Retrieved 0 for {ids[1]}"] + [
-                f"Retrieved {n} for {ids[0]}" for n in counts], records
-            print("Offline retrievals:", counts)
+            ada, ben = ids
+            expected = [(ben, 0), (ada, 2)]
+            if args.iphone:
+                expected.extend([(ada, 0), (ben, 0)])
+            expected.extend([(ada, 1), (ada, 0)])
+            if args.iphone:
+                expected.extend([(ben, 0), (ben, 0)])
+            assert records == ["Ready"] + [f"Retrieved {n} for {user}" for user, n in expected]
+            print("Offline retrievals for Ada:", [n for user, n in expected if user == ada])
     finally:
         run(*compose, "down", "--volumes", "--rmi", "local")
 

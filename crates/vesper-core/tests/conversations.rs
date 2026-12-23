@@ -268,7 +268,8 @@ fn retry_keeps_one_row_and_rejects_stale_actions() {
     };
     chats.open(None);
     chats.edit("nearby draft".into());
-    chats.failed(22);
+    let pending = chats.accepted(22);
+    chats.refused(pending);
     let nearby = ticket(&chats);
     reject(&mut chats, stale);
     chats.open(Some(person("b", "Alex")));
@@ -283,7 +284,8 @@ fn retry_keeps_one_row_and_rejects_stale_actions() {
     let mut other = Conversations::default();
     other.open(Some(peer.clone()));
     other.edit(text.into());
-    other.failed(20);
+    let pending = other.accepted(20);
+    other.refused(pending);
     reject(&mut other, current);
     assert!(chats.retry::<()>(current, |_| None).is_none());
     reject(&mut chats, current);

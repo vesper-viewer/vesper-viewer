@@ -67,6 +67,18 @@ extern "C" fn vesper_snapshot(store: &mut Store) -> *const c_char {
 
 #[expect(unsafe_code)]
 #[unsafe(no_mangle)]
+extern "C" fn vesper_earlier(store: &mut Store) {
+    store.chats.earlier();
+}
+
+#[expect(unsafe_code)]
+#[unsafe(no_mangle)]
+extern "C" fn vesper_more_chats(store: &mut Store) {
+    store.chats.more_chats();
+}
+
+#[expect(unsafe_code)]
+#[unsafe(no_mangle)]
 extern "C" fn vesper_close(store: &mut Store) {
     store.stop_typing();
     store.chats.close();
