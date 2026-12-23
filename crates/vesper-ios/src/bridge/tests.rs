@@ -256,3 +256,72 @@ fn switch_same_name_profiles(store: &mut Store, real_line: u64, ben: &Value) {
     assert_eq!(dismissed["active"]["draft"], "nearby draft");
     assert_eq!(dismissed["recent"], serde_json::json!([]));
 }
+
+#[test]
+#[ignore = "scripts/test-local-chat --friends supplies a region with offline storage"]
+fn friends() {
+    let mut input = String::new();
+    std::io::stdin().read_line(&mut input).unwrap();
+    let password = CString::new(input.trim()).unwrap();
+    let mut ben = login(c"Ben", &password);
+    let roster = wait(&mut ben, |s| {
+        s["friends"][0]["person"]["name"] == "Ada Resident"
+    });
+    assert_eq!(roster["friends"].as_array().unwrap().len(), 1);
+    assert_eq!(roster["friends"][0]["online"], false);
+    let peer = &roster["friends"][0]["person"];
+    im(&mut ben, peer);
+    for n in 0..2 {
+        edit(&mut ben, "stored 🌊");
+        vesper_send(&mut ben);
+        wait(&mut ben, |s| {
+            s["active"]["messages"][2 * n + 1]["text"] == "User is not logged in. Message saved."
+        });
+    }
+    edit(&mut ben, "keep this");
+    let mut ada = login(c"Ada", &password);
+    let state = wait(&mut ben, |s| s["friends"][0]["online"] == true);
+    assert_eq!(state["friends"][0]["person"], *peer);
+    assert_eq!(state["active"]["draft"], "keep this");
+    let received = wait(&mut ada, |s| {
+        s["friends"][0]["online"] == true
+            && s["friends"][0]["person"]["name"] == "Ben Resident"
+            && s["recent"][0]["unread"] == 2
+    });
+    let sender = &received["friends"][0]["person"];
+    assert_eq!(received["recent"][0]["peer"], *sender);
+    im(&mut ada, sender);
+    let opened = snapshot(&mut ada);
+    let lines = opened["active"]["messages"].as_array().unwrap();
+    assert_eq!(lines.len(), 2);
+    assert_ne!(lines[0]["id"], lines[1]["id"]);
+    for line in lines {
+        assert_eq!(line["sender"]["id"], sender["id"]);
+        assert_eq!(line["source"], "avatar");
+        assert_eq!(line["text"], "stored 🌊");
+        assert!(line["timestamp"].as_u64().unwrap() > 0);
+    }
+    println!("Two stored IMs from {sender} with original times: {lines:?}");
+    logout(&mut ada);
+    assert_eq!(snapshot(&mut ada)["friends"], serde_json::json!([]));
+    wait_for_removal(peer, 1);
+    wait(&mut ben, |s| s["friends"][0]["online"] == false);
+    let mut fresh = login(c"Ada", &password);
+    wait(&mut fresh, |s| s["friends"][0]["person"] == *sender);
+    wait(&mut ben, |s| s["friends"][0]["online"] == true);
+    edit(&mut ben, "live");
+    vesper_send(&mut ben);
+    let current = wait(&mut fresh, |s| s["recent"][0]["last"]["text"] == "live");
+    assert_eq!(current["recent"][0]["unread"], 1);
+    im(&mut fresh, sender);
+    logout(&mut fresh);
+    assert_eq!(
+        snapshot(&mut fresh)["active"]["messages"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    logout(&mut ben);
+    println!("Presence changed offline, online, offline, online. No replay on reconnect.");
+}

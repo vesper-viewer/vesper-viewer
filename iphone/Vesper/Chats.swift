@@ -54,6 +54,8 @@ struct Conversation: Decodable {
 }
 
 struct Connection: Decodable {
+    let friendsAvailable: Bool
+    let offlineUnconfirmed: Bool
     let region: String?
     let closed: Bool
     let warning: String?

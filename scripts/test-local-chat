@@ -22,10 +22,10 @@ def run(*args, data=None):
     subprocess.run(args, input=data, text=True, check=True)
 
 
-def observe(region, text, count=1):
+def observe(region, text, count=1, path="OpenSim.log"):
     start = time.monotonic()
     while True:
-        log = output("docker", "exec", region, "cat", "OpenSim.log")
+        log = output("docker", "exec", region, "cat", path)
         if log.count(text) >= count:
             print(f"{text} (observed {count})", flush=True)
             return log
@@ -69,15 +69,33 @@ def run_ui(device, directory, test, bundle, variable, password):
         local.unlink()
 
 
-def iphone(device, directory, binary, password):
+def start_inbox_store(region, ada, ben):
+    run("docker", "exec", region, "touch", "/tmp/inbox.log")
+    run("docker", "exec", "-d", region, "sh", "-c",
+        'python3 offline.py "$1" "$2" > /tmp/inbox.log', "sh", ada, ben)
+    observe(region, "Ready", path="/tmp/inbox.log")
+
+
+def iphone(device, directory, binary, password, ada):
     with subprocess.Popen([binary, "http://127.0.0.1:9000/", "Ben", "Resident"],
                           text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as peer:
         print(password, file=peer.stdin, flush=True)
         received = []
+        stored = threading.Event()
 
         def reply():
+            sent = 0
             for line in peer.stdout:
                 print(line, end="", flush=True)
+                if not sent and line.startswith(f"[friend {ada}] offline"):
+                    print(f"/im {ada} stored 🌊", file=peer.stdin, flush=True)
+                    sent = 1
+                if line.startswith(f"[IM] system System ({ada}): User is not logged in. Message saved."):
+                    if sent == 1:
+                        print(f"/im {ada} stored 🌊", file=peer.stdin, flush=True)
+                        sent += 1
+                    else:
+                        stored.set()
                 match = re.fullmatch(r"\[(nearby|IM)\] Ada Resident \(([0-9a-f-]+)\): (.*)", line.strip())
                 if match:
                     place, avatar, text = match.groups()
@@ -88,6 +106,8 @@ def iphone(device, directory, binary, password):
         reader = threading.Thread(target=reply, daemon=True)
         reader.start()
         try:
+            if not stored.wait(timeout=60):
+                raise TimeoutError("Expected two stored IMs before launching Cove")
             run_ui(device, directory, "LocalChatTests", "LocalChat", "COVE_TEST_PASSWORD", password)
         finally:
             if peer.poll() is None:
@@ -97,14 +117,14 @@ def iphone(device, directory, binary, password):
                 peer.terminate()
                 raise TimeoutError("CLI logout")
         assert received, "The simulator did not send anything"
-        avatar = received[0][1]
-        assert received == [("nearby", avatar, "Hello nearby"),
-                            ("IM", avatar, "Private reply")], received
+        assert received == [("nearby", ada, "Hello nearby"),
+                            ("IM", ada, "Private reply")], received
 
 
 def main():
     parser = argparse.ArgumentParser()
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--friends", action="store_true")
     modes.add_argument("--mfa", metavar=("DEVICE", "OUTPUT"), nargs=2)
     modes.add_argument("--iphone", metavar=("DEVICE", "OUTPUT"), nargs=2)
     args = parser.parse_args()
@@ -116,6 +136,8 @@ def main():
                   if p["name"] == "vesper-engine")
     compose = ["docker", "compose", "-p", "cove-" + secrets.token_hex(6),
                "-f", engine / "tools/opensim/compose.yaml"]
+    if args.friends or args.iphone:
+        compose.extend(["-f", engine / "tools/opensim/compose.friends.yaml"])
     if args.iphone or args.mfa:
         compose.extend(["-f", engine / "tools/opensim/compose.mac.yaml"])
     if args.iphone:
@@ -127,23 +149,34 @@ def main():
         run(*compose, "up", "--build", "--wait", "--wait-timeout", "120")
         region = output(*compose, "ps", "-q", "region")
         password = secrets.token_hex(16)
+        ids = []
         for name in (("Ada",) if args.mfa else ("Ada", "Ben")):
             run("docker", "exec", "-i", region, "sh", "-c", "cat > /proc/1/fd/0",
                 data=f"create user {name} Resident {password} {name}@example.invalid\n\n\n")
-            observe(region, f"Account {name} Resident ")
+            log = observe(region, f"Account {name} Resident ")
+            ids.append(re.search(rf"Account {name} Resident ([0-9a-f-]+) created successfully", log)[1])
+        if args.friends or args.iphone:
+            start_inbox_store(region, *ids)
         if args.mfa:
             from challenge import walkthrough
             walkthrough(args.mfa[0], Path(args.mfa[1]), password, run_ui)
             check_removals(region, "Ada", 2)
             return
         if args.iphone:
-            iphone(args.iphone[0], Path(args.iphone[1]), binary, password)
+            iphone(args.iphone[0], Path(args.iphone[1]), binary, password, ids[0])
         else:
+            test = "friends" if args.friends else "local_chat"
             run("docker", "cp", binary, region + ":/tmp/probe")
             run("docker", "exec", "-i", region, "/tmp/probe", "--ignored", "--exact",
-                "bridge::tests::local_chat", "--nocapture", data=password + "\n")
+                f"bridge::tests::{test}", "--nocapture", data=password + "\n")
         check_removals(region, "Ada", 3 if args.iphone else 2)
         check_removals(region, "Ben", 1)
+        if args.friends or args.iphone:
+            records = output("docker", "exec", region, "cat", "/tmp/inbox.log").splitlines()
+            counts = [2, 0, 0] if args.iphone else [2, 0]
+            assert records == ["Ready", f"Retrieved 0 for {ids[1]}"] + [
+                f"Retrieved {n} for {ids[0]}" for n in counts], records
+            print("Offline retrievals:", counts)
     finally:
         run(*compose, "down", "--volumes", "--rmi", "local")
 

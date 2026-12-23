@@ -72,9 +72,9 @@ private struct ChatsList: View {
     var body: some View {
         ScrollView {
             LazyVStack(spacing: 0) {
-                heading("Friends", snapshot.connection == nil ? "\(snapshot.friends.filter(\.online).count) online" : "")
-                if snapshot.connection != nil {
-                    empty("Friends unavailable in the local simulator")
+                heading("Friends", snapshot.connection?.friendsAvailable != false ? "\(snapshot.friends.filter(\.online).count) online" : "")
+                if snapshot.connection?.friendsAvailable == false {
+                    empty("Friends unavailable")
                 } else if snapshot.friends.isEmpty {
                     empty("No friends to show")
                 } else {
@@ -98,6 +98,9 @@ private struct ChatsList: View {
                     .scrollIndicators(.hidden)
                 }
                 heading("Instant messages", "\(snapshot.recent.reduce(0) { $0 + $1.unread }) unread")
+                if snapshot.connection?.offlineUnconfirmed == true {
+                    empty("Couldn’t confirm the check for offline messages.")
+                }
                 ForEach(snapshot.recent, id: \.peer.id) { row in
                     if row.peer.id != snapshot.recent.first?.peer.id {
                         Divider().overlay(Color.covePanel)
@@ -113,8 +116,10 @@ private struct ChatsList: View {
                             .lineLimit(1)
                             Spacer(minLength: 0)
                             VStack(alignment: .trailing, spacing: 3) {
-                                Text(Date(timeIntervalSince1970: row.last.timestamp), style: .time)
-                                    .font(.caption.monospacedDigit()).foregroundStyle(Color.coveSecondary)
+                                if row.last.timestamp != 0 {
+                                    Text(Date(timeIntervalSince1970: row.last.timestamp), style: .time)
+                                        .font(.caption.monospacedDigit()).foregroundStyle(Color.coveSecondary)
+                                }
                                 if row.unread > 0 {
                                     Text("\(row.unread)").font(.caption.bold()).foregroundStyle(Color.coveBase)
                                         .padding(.horizontal, 5).frame(minWidth: 19, minHeight: 19)
@@ -129,7 +134,9 @@ private struct ChatsList: View {
                     }
                     .accessibilityIdentifier("recent-\(row.peer.id)")
                 }
-                if snapshot.recent.isEmpty { empty("No instant messages yet") }
+                if snapshot.recent.isEmpty && snapshot.connection?.offlineUnconfirmed != true {
+                    empty("No instant messages yet")
+                }
             }
         }
     }
