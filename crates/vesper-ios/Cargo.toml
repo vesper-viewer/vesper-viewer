@@ -15,7 +15,7 @@ preview = ["dep:vesper-engine"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-vesper-engine = { git = "https://github.com/vesper-viewer/vesper-engine", rev = "18bce6dffe682db48ae10fb62c3e175d1fca0702", optional = true }
+vesper-engine = { git = "https://github.com/vesper-viewer/vesper-engine", rev = "0018e2dd104f549cf77c642cc944d6b22b8e12c4", optional = true }
 serde_json = "1"
 vesper-core = { path = "../vesper-core" }
 
