@@ -10,7 +10,7 @@ final class LocalChatTests: XCTestCase {
     private var composer: XCUIElement { app.descendants(matching: .any)["composer"] }
     private var send: XCUIElement { app.buttons["Send"] }
 
-    func testLocalConversation() throws {
+    func testLocalConversation() async throws {
         continueAfterFailure = false
         guard let password = ProcessInfo.processInfo.environment["COVE_TEST_PASSWORD"] else {
             throw XCTSkip("Requires the local OpenSimulator walkthrough.")
@@ -21,6 +21,12 @@ final class LocalChatTests: XCTestCase {
         assertEmptyForm()
         capture("local-login")
         cancelAcceptedLogin(password)
+        enter(password)
+        XCTAssertTrue(app.buttons["Finish local login"].waitForExistence(timeout: 75))
+        leaveApp()
+        app.activate()
+        waitForEmptyForm()
+        capture("local-interrupted")
         app.launchEnvironment["COVE_HOLD_LOGIN"] = nil
         relaunch()
         capture("local-cancel-relaunched")
@@ -54,6 +60,8 @@ final class LocalChatTests: XCTestCase {
         send.tap()
         XCTAssertTrue(app.staticTexts["Received by region"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["Hello Ada"].waitForExistence(timeout: 45))
+        let myMessage = app.staticTexts["You, Hello nearby"]
+        XCTAssertTrue(myMessage.exists)
         capture("local-nearby")
         type("Nearby draft")
         let speaker = app.buttons.matching(NSPredicate(format: "label == %@", "Ben Resident")).firstMatch
@@ -92,6 +100,34 @@ final class LocalChatTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["No messages yet"].waitForExistence(timeout: 5))
         XCTAssertEqual(composer.value as? String, "Private reply")
         capture("local-im-draft")
+
+        leaveApp()
+        // Give the peer an offline interval. The harness checks removal and storage before return.
+        try await Task.sleep(for: .seconds(10))
+        app.activate()
+        let away = app.staticTexts["While away"]
+        XCTAssertTrue(away.waitForExistence(timeout: 75))
+        XCTAssertEqual(composer.value as? String, "Private reply")
+        capture("local-returned")
+        nearby.tap()
+        XCTAssertTrue(app.staticTexts["Hello Ada"].waitForExistence(timeout: 5))
+        capture("local-nearby-returned")
+        XCTAssertTrue(myMessage.exists)
+        XCTAssertEqual(composer.value as? String, "Nearby draft")
+
+        leaveApp()
+        app.activate()
+        XCTAssertTrue(app.staticTexts["Hello Ada"].waitForExistence(timeout: 75))
+        XCTAssertTrue(myMessage.exists)
+        XCTAssertEqual(composer.value as? String, "Nearby draft")
+        app.buttons["Chats"].tap()
+        XCTAssertTrue(friend.waitForExistence(timeout: 30))
+        XCTAssertEqual(friend.identifier, "friend-" + ben)
+        friend.tap()
+        XCTAssertTrue(away.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == 'While away'")).count, 1)
+        XCTAssertEqual(composer.value as? String, "Private reply")
+        capture("local-quick-return")
         send.tap()
         XCTAssertTrue(app.staticTexts["Got your IM"].waitForExistence(timeout: 45))
         capture("local-im")
@@ -110,6 +146,11 @@ final class LocalChatTests: XCTestCase {
         capture("local-relaunched")
     }
 
+    private func leaveApp() {
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10))
+    }
+
     private func cancelAcceptedLogin(_ password: String) {
         enter(password)
         let finish = app.buttons["Finish local login"]
@@ -120,10 +161,14 @@ final class LocalChatTests: XCTestCase {
         XCTAssertFalse(app.buttons["Sign out"].exists)
         capture("local-cancelling")
         finish.tap()
+        waitForEmptyForm()
+        capture("local-cancelled")
+    }
+
+    private func waitForEmptyForm() {
         expectation(for: NSPredicate(format: "enabled == YES"), evaluatedWith: username)
         waitForExpectations(timeout: 75)
         assertEmptyForm()
-        capture("local-cancelled")
     }
 
     private func enter(_ password: String) {

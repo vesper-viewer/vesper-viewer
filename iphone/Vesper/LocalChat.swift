@@ -2,6 +2,7 @@
 
 #if COVE_PROOF
 import SwiftUI
+import UIKit
 
 struct LocalFailure: LocalizedError {
     let errorDescription: String?
@@ -20,26 +21,31 @@ private final class LocalSession {
     }
 
     func login(_ credentials: Credentials) async throws -> SignIn.Logout {
-        notice = nil
-        let chats = Chats()
+        let previous = self.chats
+        if previous == nil { notice = nil }
+        let chats = previous ?? Chats()
         self.chats = chats
         do {
             try await chats.connect(credentials, https: https)
         } catch {
-            self.chats = nil
+            self.chats = previous
             throw error
         }
         if ProcessInfo.processInfo.environment["COVE_HOLD_LOGIN"] == "1" {
             await withCheckedContinuation { pending = $0 }
         }
-        return {
+        return { exit in
             self.notice = await chats.logout()
-            self.chats = nil
+            switch exit {
+            case .background: break
+            case .cancelled: self.chats = previous
+            case .signOut: self.chats = nil
+            }
         }
     }
 
     func cancel() {
-        if https && pending == nil { chats?.cancelLogin() }
+        if pending == nil { chats?.cancelLogin() }
     }
 
     func finish() {
@@ -48,7 +54,29 @@ private final class LocalSession {
     }
 }
 
+@MainActor
+private final class BackgroundTime {
+    private var id = UIBackgroundTaskIdentifier.invalid
+
+    init(_ operation: Task<Void, Never>) {
+        id = UIApplication.shared.beginBackgroundTask(withName: "Leave local region") { [weak self] in
+            self?.end()
+        }
+        Task {
+            await operation.value
+            end()
+        }
+    }
+
+    private func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
+    }
+}
+
 struct LocalChat: View {
+    @Environment(\.scenePhase) private var scenePhase
     @State private var session: LocalSession
     @State private var signIn: SignIn
 
@@ -75,18 +103,25 @@ struct LocalChat: View {
                     }
                     .padding(.horizontal, 17)
                     if let warning { Text(warning).font(.footnote) }
+                    if let notice = session.notice {
+                        Text("Previous session · \(notice)").font(.footnote)
+                    }
                     if let warning = chats.snapshot?.connection?.warning {
                         Text(warning).font(.footnote)
                     }
                     ChatHome(chats: chats, region: chats.snapshot?.connection?.region, send: chats.send)
                         .task {
-                            guard !Task.isCancelled else { return }
+                            guard !Task.isCancelled, case .signedIn = signIn.phase else { return }
                             chats.startInbox()
                             while !Task.isCancelled && chats.snapshot?.connection?.closed == false {
                                 await chats.poll()
                             }
                         }
                 }
+            case .starting:
+                ProgressView("Connecting…")
+            case .goingOffline:
+                ProgressView("Going offline…")
             case .signingOut:
                 ProgressView("Signing out…")
             default:
@@ -105,6 +140,14 @@ struct LocalChat: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onChange(of: scenePhase, initial: true) {
+            if scenePhase == .background {
+                if let cleanup = signIn.background() { _ = BackgroundTime(cleanup) }
+                session.finish()
+            } else {
+                signIn.setActive(scenePhase == .active)
+            }
+        }
     }
 }
 

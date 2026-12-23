@@ -52,7 +52,7 @@ private final class Sample {
         }
         guard credentials.password == "red lighthouse" else { throw Rejected() }
         username = credentials.username
-        return { self.closed = true }
+        return { _ in self.closed = true }
     }
 
     func finish() {
