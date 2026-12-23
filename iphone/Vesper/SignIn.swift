@@ -18,10 +18,12 @@ final class SignIn {
     private(set) var phase: Phase
     private let keychain: Keychain
     private let login: Login?
+    private let cancelLogin: (@MainActor () -> Void)?
 
-    init(keychain: Keychain = Keychain(), login: Login?) {
+    init(keychain: Keychain = Keychain(), login: Login?, cancelLogin: (@MainActor () -> Void)? = nil) {
         self.keychain = keychain
         self.login = login
+        self.cancelLogin = cancelLogin
         phase = login == nil ? .unavailable : .starting
     }
 
@@ -63,12 +65,17 @@ final class SignIn {
         guard case .connecting = phase else { return }
         phase = .cancelling
         credentials = Credentials()
+        cancelLogin?()
     }
 
     private func connect(_ submitted: Credentials) {
         guard let login else { return }
         phase = .connecting
         Task {
+            guard case .connecting = phase else {
+                phase = .ready
+                return
+            }
             let logout: Logout
             do {
                 logout = try await login(submitted)

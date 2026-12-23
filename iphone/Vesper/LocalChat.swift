@@ -10,23 +10,36 @@ struct LocalFailure: LocalizedError {
 
 @MainActor @Observable
 private final class LocalSession {
+    let https: Bool
     private(set) var chats: Chats?
     private(set) var notice: String?
     private(set) var pending: CheckedContinuation<Void, Never>?
 
+    init(https: Bool) {
+        self.https = https
+    }
+
     func login(_ credentials: Credentials) async throws -> SignIn.Logout {
         notice = nil
         let chats = Chats()
-        try await chats.connect(credentials)
-        // Let the walkthrough cancel after the region accepts the avatar.
+        self.chats = chats
+        do {
+            try await chats.connect(credentials, https: https)
+        } catch {
+            self.chats = nil
+            throw error
+        }
         if ProcessInfo.processInfo.environment["COVE_HOLD_LOGIN"] == "1" {
             await withCheckedContinuation { pending = $0 }
         }
-        self.chats = chats
         return {
             self.notice = await chats.logout()
             self.chats = nil
         }
+    }
+
+    func cancel() {
+        if https && pending == nil { chats?.cancelLogin() }
     }
 
     func finish() {
@@ -39,12 +52,13 @@ struct LocalChat: View {
     @State private var session: LocalSession
     @State private var signIn: SignIn
 
-    init() {
-        let session = LocalSession()
+    init(https: Bool) {
+        let session = LocalSession(https: https)
         _session = State(initialValue: session)
         _signIn = State(initialValue: SignIn(
-            keychain: Keychain(service: "org.vesper-viewer.local"),
-            login: session.login
+            keychain: Keychain(service: https ? "org.vesper-viewer.local.https" : "org.vesper-viewer.local"),
+            login: session.login,
+            cancelLogin: session.cancel
         ))
     }
 
@@ -74,7 +88,11 @@ struct LocalChat: View {
             case .signingOut:
                 ProgressView("Signing out…")
             default:
-                Welcome(signIn: signIn, heading: "Local simulator · Test accounts only")
+                if case .connecting = signIn.phase, let chats = session.chats, chats.needsCode {
+                    VerificationCode(chats: chats, signIn: signIn)
+                } else {
+                    Welcome(signIn: signIn, heading: "Local simulator · Test accounts only")
+                }
                 if session.pending != nil {
                     Button("Finish local login", action: session.finish)
                         .frame(minHeight: 44)
@@ -87,9 +105,61 @@ struct LocalChat: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
-#endif
 
-#if COVE_PROOF
+private struct VerificationCode: View {
+    let chats: Chats
+    let signIn: SignIn
+    @State private var code = ""
+    @FocusState private var focused: Bool
+    @Environment(\.scenePhase) private var scenePhase
+
+    private var valid: Bool {
+        code.utf8.count == 6 && code.utf8.allSatisfy { (48...57).contains($0) }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 18) {
+                Image(.mark).resizable().scaledToFit().frame(height: 46).accessibilityHidden(true)
+                Text("Verify your login").font(.title.bold())
+                Text("Enter the six-digit code for your local test account.")
+                    .foregroundStyle(Color.coveSecondary)
+                    .multilineTextAlignment(.center)
+                TextField("Verification code", text: $code)
+                    .keyboardType(.numberPad)
+                    .textContentType(.oneTimeCode)
+                    .autocorrectionDisabled()
+                    .focused($focused)
+                    .multilineTextAlignment(.center)
+                    .font(.title2.monospacedDigit())
+                    .frame(height: 56)
+                    .background(Color.covePanel, in: RoundedRectangle(cornerRadius: 15))
+                    .privacySensitive()
+                    .opacity(scenePhase == .active ? 1 : 0)
+                Button {
+                    chats.verify(code)
+                    code = ""
+                } label: {
+                    Text("Verify").font(.body.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 54)
+                        .foregroundStyle(Color.coveBase)
+                        .background(Color.coveAccent, in: RoundedRectangle(cornerRadius: 15))
+                }
+                .buttonStyle(.plain)
+                .disabled(!valid)
+                .opacity(valid ? 1 : 0.5)
+                Button("Cancel") {
+                    code = ""
+                    signIn.cancel()
+                }
+                .frame(minHeight: 44)
+            }
+            .padding(24)
+        }
+        .onAppear { focused = true }
+    }
+}
+
 struct AvatarProfile: View {
     let person: Person
     let chats: Chats

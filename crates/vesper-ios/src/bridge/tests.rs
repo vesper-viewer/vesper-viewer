@@ -26,7 +26,7 @@ fn wait(store: &mut Store, check: impl Fn(&Value) -> bool) -> Value {
 
 fn login(name: &CStr, password: &CStr) -> Store {
     let mut store = Store::default();
-    assert!(unsafe { vesper_login(&mut store, name.as_ptr(), password.as_ptr()) });
+    assert!(unsafe { vesper_login(&mut store, name.as_ptr(), password.as_ptr(), false) });
     store
 }
 
