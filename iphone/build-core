@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+cd "$SRCROOT/.."
+export PATH="$HOME/.cargo/bin:/opt/homebrew/opt/rustup/bin:$PATH"
+case "$PLATFORM_NAME" in
+  iphonesimulator) target=aarch64-apple-ios-sim ;;
+  iphoneos) target=aarch64-apple-ios ;;
+  *) exit 1 ;;
+esac
+set -- --locked --target "$target" --target-dir "$OBJROOT/rust" -p vesper-ios
+profile=debug
+case "$CONFIGURATION" in
+  Release) set -- "$@" --release; profile=release ;;
+  Proof) test "$PLATFORM_NAME" = iphonesimulator; set -- "$@" --features preview ;;
+esac
+cargo build "$@"
+cp "$OBJROOT/rust/$target/$profile/libvesper_ios.a" "$BUILT_PRODUCTS_DIR/"

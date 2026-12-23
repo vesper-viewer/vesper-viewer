@@ -1,13 +1,13 @@
 ---
 name: verify-viewer
-description: Verifies the Vesper Viewer Rust workspace after changes to the library, dependencies or build setup.
+description: Verifies the Vesper Viewer Rust workspace and the SwiftUI iPhone app with isolated simulator data.
 ---
 
 # Verify Vesper Viewer
 
 ## Launch
 
-Follow [Development](../../../README.md#development) from the repository root. Use a separate checkout for each run. The library needs no account or service.
+Follow [Development](../../../README.md#development) from the repository root. Use a separate checkout for each run. No account or service is needed.
 
 ## Doctor
 
@@ -15,7 +15,7 @@ Run `cargo metadata --locked --no-deps --format-version 1`. Check that `vesper-c
 
 ## Drive
 
-Follow the [feature map](features/README.md). Run `scripts/check` and `cargo test --workspace --all-features --locked`. An empty test suite proves no user behavior.
+Follow the [feature map](features/README.md). Run `scripts/check` and `cargo test --workspace --all-features --locked`. For app or bridge changes, run the iPhone walkthrough too.
 
 ## Evidence
 
@@ -23,4 +23,4 @@ Save the revision, working tree status, commands, exit codes and observed artifa
 
 ## Cleanup
 
-No processes need teardown. Keep the evidence until handoff. Do not clean a shared target directory.
+Shut down and delete only the simulator created for the walkthrough. Keep the evidence until handoff. Do not clean a shared target directory.

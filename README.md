@@ -6,9 +6,9 @@ The viewer will use [Vesper Engine](https://github.com/vesper-viewer/vesper-engi
 
 ## Status
 
-The Rust workspace builds the `vesper-core` library. The iPhone app and chat features are still under development. There is no runnable app yet.
+The iPhone app opens on the illustrated Cove welcome screen. Sign-in and network chat are unavailable. The simulator walkthrough uses isolated samples to exercise Friends, recent IMs and Nearby. Only the Proof configuration includes samples.
 
-The design puts conversations and settings in `vesper-core` and the iPhone interface in SwiftUI.
+The Rust library `vesper-core` owns conversations, drafts and unread counts. SwiftUI reads snapshots through `vesper-ios` and sends actions back to Rust. IMs and Nearby use one conversation view and composer.
 
 ## Development
 
@@ -23,6 +23,19 @@ scripts/check
 ```
 
 The check runs rustfmt, Clippy and dependency license checks. GitHub Actions runs `scripts/check` and `cargo test --workspace --all-features --locked` on Ubuntu Linux. See [CONTRIBUTING.md](CONTRIBUTING.md) for sign-off instructions.
+
+### iPhone simulator
+
+Use an Apple silicon Mac with Xcode and an iOS simulator runtime. Install the Rust simulator target and build the app.
+
+```sh
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+rustup target add aarch64-apple-ios-sim
+xcodebuild -project iphone/Vesper.xcodeproj -scheme Vesper -configuration Debug \
+  -destination 'generic/platform=iOS Simulator' -derivedDataPath target/xcode build
+```
+
+Follow the [simulator walkthrough](.agents/skills/verify-viewer/features/iphone.md) to run the app and inspect the screens. No account is needed.
 
 ## License
 

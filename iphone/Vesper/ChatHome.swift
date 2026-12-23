@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: MPL-2.0
+
+import SwiftUI
+
+struct ChatHome: View {
+    let chats: Chats
+    let region: String?
+    let send: () -> Void
+
+    var body: some View {
+        if let snapshot = chats.snapshot {
+            let active = snapshot.active
+            let nearby = active != nil && active?.peer == nil
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    if active?.peer != nil {
+                        Button(action: chats.close) {
+                            Image(systemName: "chevron.left").frame(width: 44, height: 44)
+                        }
+                        .accessibilityLabel("Back to chats")
+                    }
+                    Text(active?.peer?.name ?? (nearby ? "Nearby chat" : "Chats"))
+                        .font(.title.bold()).tracking(-0.8).accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    Image(.mark).resizable().frame(width: 27, height: 27).accessibilityHidden(true)
+                }
+                .padding(.vertical, 9)
+                if nearby, let region {
+                    Label(region, systemImage: "mappin.and.ellipse")
+                        .font(.footnote).foregroundStyle(Color.coveSecondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.bottom, 10)
+                }
+                if let active {
+                    ConversationView(conversation: active, edit: chats.edit, send: send)
+                        .id(active.peer?.id)
+                } else {
+                    ChatsList(snapshot: snapshot, open: chats.open)
+                }
+                HStack(spacing: 0) {
+                    tab("Chats", "bubble.left", selected: !nearby, action: chats.close)
+                    tab("Nearby", "dot.radiowaves.left.and.right", selected: nearby, action: chats.nearby)
+                }
+                .padding(4)
+                .background(Color.covePanel, in: Capsule())
+                .padding(.vertical, 5)
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 17)
+        } else {
+            ContentUnavailableView("Couldn’t load chats", systemImage: "exclamationmark.bubble")
+        }
+    }
+
+    private func tab(_ title: String, _ icon: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .foregroundStyle(selected ? Color.coveBase : .coveSecondary)
+                .background(selected ? Color.coveAccent : .clear, in: Capsule())
+                .contentShape(Capsule())
+        }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+private struct ChatsList: View {
+    let snapshot: Snapshot
+    let open: (Person) -> Void
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                heading("Friends", "\(snapshot.friends.filter(\.online).count) online")
+                if snapshot.friends.isEmpty {
+                    empty("No friends to show")
+                } else {
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 0) {
+                            ForEach(snapshot.friends, id: \.person.id) { friend in
+                                Button { open(friend.person) } label: {
+                                    VStack(spacing: 6) {
+                                        Avatar(person: friend.person, online: friend.online, size: 47)
+                                        Text(friend.person.shortName).font(.footnote).lineLimit(1)
+                                    }
+                                    .containerRelativeFrame(.horizontal, count: 5, spacing: 0)
+                                }
+                                .accessibilityLabel(friend.person.name)
+                                .accessibilityValue(friend.online ? "Online" : "Offline")
+                                .accessibilityIdentifier("friend-\(friend.person.id)")
+                            }
+                        }
+                        .padding(.vertical, 9)
+                    }
+                    .scrollIndicators(.hidden)
+                }
+                heading("Instant messages", "\(snapshot.recent.reduce(0) { $0 + $1.unread }) unread")
+                ForEach(snapshot.recent, id: \.peer.id) { row in
+                    if row.peer.id != snapshot.recent.first?.peer.id {
+                        Divider().overlay(Color.covePanel)
+                    }
+                    Button { open(row.peer) } label: {
+                        HStack(spacing: 11) {
+                            Avatar(person: row.peer, online: presence(row.peer), size: 45)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(row.peer.name).font(.callout.weight(.semibold))
+                                Text(row.last.sender == nil ? "You · \(row.last.text)" : row.last.text)
+                                    .font(.subheadline).foregroundStyle(Color.coveSecondary)
+                            }
+                            .lineLimit(1)
+                            Spacer(minLength: 0)
+                            VStack(alignment: .trailing, spacing: 3) {
+                                Text(Date(timeIntervalSince1970: row.last.timestamp), style: .time)
+                                    .font(.caption.monospacedDigit()).foregroundStyle(Color.coveSecondary)
+                                if row.unread > 0 {
+                                    Text("\(row.unread)").font(.caption.bold()).foregroundStyle(Color.coveBase)
+                                        .padding(.horizontal, 5).frame(minWidth: 19, minHeight: 19)
+                                        .background(Color.coveAccent, in: Capsule())
+                                        .accessibilityLabel("\(row.unread) unread")
+                                }
+                            }
+                            .fixedSize()
+                        }
+                        .frame(minHeight: 66)
+                        .contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("recent-\(row.peer.id)")
+                }
+                if snapshot.recent.isEmpty { empty("No instant messages yet") }
+            }
+        }
+    }
+
+    private func presence(_ person: Person) -> Bool? {
+        snapshot.friends.first { $0.person.id == person.id }?.online
+    }
+
+    private func heading(_ title: String, _ detail: String) -> some View {
+        HStack {
+            Text(title).font(.callout.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            Spacer()
+            Text(detail).font(.footnote).foregroundStyle(Color.coveSecondary)
+        }
+        .padding(.top, 13).padding(.bottom, 5)
+    }
+
+    private func empty(_ text: String) -> some View {
+        Text(text).font(.subheadline).foregroundStyle(Color.coveSecondary).padding(.vertical, 24)
+    }
+}
+
+extension Person {
+    var paletteIndex: Int {
+        id.utf8.reduce(0) { ($0 * 31 + Int($1)) % 5 }
+    }
+}
+
+private struct Avatar: View {
+    let person: Person
+    let online: Bool?
+    let size: CGFloat
+
+    var body: some View {
+        Image("av\(person.paletteIndex)")
+            .resizable().frame(width: size, height: size).clipShape(Circle())
+            .overlay(alignment: .bottomTrailing) {
+                if let online {
+                    Circle().fill(online ? Color(red: 0.35, green: 0.89, blue: 0.65) : Color.coveBase)
+                        .overlay(Circle().strokeBorder(online ? .clear : Color.coveSecondary, lineWidth: 1.5))
+                        .frame(width: 11, height: 11)
+                        .background(Circle().fill(Color.coveBase).padding(-2))
+                }
+            }
+            .accessibilityHidden(true)
+    }
+}
