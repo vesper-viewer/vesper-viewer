@@ -60,6 +60,8 @@ final class LocalChatTests: XCTestCase {
         send.tap()
         XCTAssertTrue(app.staticTexts["Received by region"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["Hello Ada"].waitForExistence(timeout: 45))
+        let myMessage = app.staticTexts["You, Hello nearby"]
+        XCTAssertTrue(myMessage.exists)
         capture("local-nearby")
         type("Nearby draft")
         let speaker = app.buttons.matching(NSPredicate(format: "label == %@", "Ben Resident")).firstMatch
@@ -109,13 +111,14 @@ final class LocalChatTests: XCTestCase {
         capture("local-returned")
         nearby.tap()
         XCTAssertTrue(app.staticTexts["Hello Ada"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Hello nearby"].exists)
-        XCTAssertEqual(composer.value as? String, "Nearby draft")
         capture("local-nearby-returned")
+        XCTAssertTrue(myMessage.exists)
+        XCTAssertEqual(composer.value as? String, "Nearby draft")
 
         leaveApp()
         app.activate()
         XCTAssertTrue(app.staticTexts["Hello Ada"].waitForExistence(timeout: 75))
+        XCTAssertTrue(myMessage.exists)
         XCTAssertEqual(composer.value as? String, "Nearby draft")
         app.buttons["Chats"].tap()
         XCTAssertTrue(friend.waitForExistence(timeout: 30))
