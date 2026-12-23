@@ -18,7 +18,9 @@ Cove prompts for a six-digit code only when the server requests one. Enter the c
 
 Tap a speaker’s name in Nearby to view their profile or open an IM. Each conversation keeps its own draft until you send it or sign out. In IMs and Nearby, an outgoing bubble stays muted until the region acknowledges it. The recipient may still be offline.
 
-If a send fails, tap **Retry** under the message. When the region didn't acknowledge it, Cove asks before sending again because the first copy may have arrived. Retry uses the original text and conversation and leaves your draft alone. After reconnecting as the same avatar, you can still retry. Cove never retries a failed message automatically. If you need to correct the text, it stays in the composer.
+Invalid text stays in the composer so you can correct it. If a send fails, the original text stays in its bubble. Tap **Retry** under that bubble to send it again in the same conversation. If Cove couldn’t send the message at all, Retry sends it immediately. If the first copy might have arrived, Cove asks you to confirm first.
+
+Retry leaves your current draft alone and remains available after you reconnect as the same avatar. Cove never retries a failed message automatically.
 
 Friends lists online friends first. Each group sorts by full display name, with unresolved friends shown last as **Unknown**. A visible friend’s picture loads on demand. Their avatar artwork and presence stay visible while waiting or if no picture is available. Tap a friend to open their IM.
 
