@@ -15,10 +15,28 @@ pub struct Friend {
     pub online: bool,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Source {
+    Avatar,
+    Object,
+    System,
+    Sample,
+    Pending,
+    Acknowledged,
+    Unconfirmed,
+}
+
+pub struct Pending {
+    conversation: usize,
+    message: usize,
+}
+
 #[derive(Serialize)]
 pub struct Message {
     pub id: u64,
     pub sender: Option<Person>,
+    pub source: Source,
     pub text: String,
     pub timestamp: i64,
 }
@@ -28,6 +46,8 @@ pub struct Conversation {
     pub peer: Option<Person>,
     pub messages: Vec<Message>,
     pub draft: String,
+    pub typing: Vec<Person>,
+    pub error: Option<String>,
     #[serde(skip)]
     unread: usize,
 }
@@ -68,6 +88,41 @@ impl Conversations {
         text: String,
         timestamp: i64,
     ) {
+        self.append(peer, sender, text, timestamp, Source::Sample);
+    }
+
+    pub fn receive(
+        &mut self,
+        mut peer: Option<Person>,
+        sender: Person,
+        text: String,
+        timestamp: i64,
+        source: Source,
+    ) {
+        if source != Source::Avatar {
+            if let Some(target) = &peer
+                && let Some(known) = self
+                    .conversations
+                    .iter()
+                    .filter_map(|c| c.peer.as_ref())
+                    .find(|p| p.id == target.id)
+            {
+                peer = Some(known.clone());
+            }
+        } else {
+            self.typing(peer.clone(), sender.clone(), false);
+        }
+        self.append(peer, Some(sender), text, timestamp, source);
+    }
+
+    fn append(
+        &mut self,
+        peer: Option<Person>,
+        sender: Option<Person>,
+        text: String,
+        timestamp: i64,
+        source: Source,
+    ) {
         let index = self.find_or_create(peer);
         let conversation = &mut self.conversations[index];
         if conversation.peer.is_some() && sender.is_some() && self.active != Some(index) {
@@ -77,9 +132,71 @@ impl Conversations {
         conversation.messages.push(Message {
             id: self.last_id,
             sender,
+            source,
             text,
             timestamp,
         });
+    }
+
+    pub fn accepted(&mut self, timestamp: i64) -> Pending {
+        let index = self.active.expect("a send requires an open conversation");
+        let active = &mut self.conversations[index];
+        let text = std::mem::take(&mut active.draft);
+        active.error = None;
+        let message = active.messages.len();
+        let peer = active.peer.clone();
+        self.append(peer, None, text, timestamp, Source::Pending);
+        Pending {
+            conversation: index,
+            message,
+        }
+    }
+
+    pub fn settle(&mut self, pending: Pending, acknowledged: bool) {
+        let message = &mut self.conversations[pending.conversation].messages[pending.message];
+        message.source = if acknowledged {
+            Source::Acknowledged
+        } else {
+            Source::Unconfirmed
+        };
+    }
+
+    pub fn rejected(&mut self, error: String) {
+        if let Some(index) = self.active {
+            self.conversations[index].error = Some(error);
+        }
+    }
+
+    pub fn typing(&mut self, peer: Option<Person>, sender: Person, typing: bool) {
+        let index = self.find_or_create(peer);
+        let people = &mut self.conversations[index].typing;
+        people.retain(|person| person.id != sender.id);
+        if typing {
+            people.push(sender);
+        }
+    }
+
+    pub fn disconnected(&mut self) {
+        for conversation in &mut self.conversations {
+            conversation.typing.clear();
+        }
+    }
+
+    pub fn nearby_avatar(&self, message: u64) -> Option<&Person> {
+        let active = self.active()?;
+        if active.peer.is_some() {
+            return None;
+        }
+        active
+            .messages
+            .iter()
+            .find(|m| m.id == message && m.source == Source::Avatar)?
+            .sender
+            .as_ref()
+    }
+
+    pub fn active(&self) -> Option<&Conversation> {
+        self.active.map(|index| &self.conversations[index])
     }
 
     pub fn open(&mut self, peer: Option<Person>) {
@@ -95,6 +212,7 @@ impl Conversations {
     pub fn edit(&mut self, text: String) {
         if let Some(index) = self.active {
             self.conversations[index].draft = text;
+            self.conversations[index].error = None;
         }
     }
 
@@ -114,7 +232,7 @@ impl Conversations {
         Snapshot {
             friends: &self.friends,
             recent,
-            active: self.active.map(|index| &self.conversations[index]),
+            active: self.active(),
         }
     }
 

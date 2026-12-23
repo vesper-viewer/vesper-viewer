@@ -124,3 +124,89 @@ fn repeating_the_same_words_in_the_same_second_keeps_both_messages() {
     assert_eq!(messages[0].text, "Again");
     assert_eq!(messages[1].text, "Again");
 }
+
+#[test]
+fn outcomes_follow_the_accepted_draft_across_switches_and_repeats() {
+    use vesper_core::Source;
+    let mut chats = Conversations::default();
+    let alex = person("a", "Alex");
+    chats.open(Some(alex.clone()));
+    chats.edit("again".into());
+    let first = chats.accepted(10);
+    chats.edit("again".into());
+    let second = chats.accepted(10);
+    chats.edit("next".into());
+    chats.rejected("offline".into());
+    chats.open(None);
+    chats.settle(second, true);
+    chats.settle(first, false);
+    chats.receive(
+        Some(person("a", "System")),
+        person("a", "System"),
+        "offline".into(),
+        11,
+        Source::System,
+    );
+    assert_eq!(chats.snapshot().recent[0].peer, &alex);
+    chats.open(Some(alex));
+    let active = chats.active().unwrap();
+    assert_eq!(active.messages.len(), 3);
+    assert_eq!(active.messages[0].source, Source::Unconfirmed);
+    assert_eq!(active.messages[1].source, Source::Acknowledged);
+    assert_eq!(active.messages[2].source, Source::System);
+    assert_eq!(active.draft, "next");
+    assert_eq!(active.error.as_deref(), Some("offline"));
+}
+
+#[test]
+fn typing_follows_identity_without_creating_unread_messages() {
+    use vesper_core::Source;
+    let mut chats = Conversations::default();
+    let a = person("a", "Alex");
+    let b = person("b", "Alex");
+    chats.typing(Some(a.clone()), a.clone(), true);
+    assert!(chats.snapshot().recent.is_empty());
+    chats.open(None);
+    for speaker in [&a, &a, &b] {
+        chats.typing(None, speaker.clone(), true);
+    }
+    chats.receive(None, a.clone(), "Hi".into(), 10, Source::Avatar);
+    assert_eq!(chats.active().unwrap().typing, [b]);
+    chats.open(Some(a.clone()));
+    assert_eq!(chats.active().unwrap().typing, [a]);
+    chats.disconnected();
+    assert!(chats.active().unwrap().typing.is_empty());
+    chats.open(None);
+    assert!(chats.active().unwrap().typing.is_empty());
+}
+
+#[test]
+fn nearby_actions_select_the_exact_avatar_and_never_an_object_or_system_label() {
+    use vesper_core::Source;
+    let mut chats = Conversations::default();
+    chats.open(None);
+    let first = person("a", "Alex");
+    let second = person("b", "Alex");
+    for (speaker, source) in [
+        (&first, Source::Avatar),
+        (&second, Source::Avatar),
+        (&first, Source::Object),
+        (&second, Source::System),
+    ] {
+        chats.receive(None, speaker.clone(), "Hi".into(), 1, source);
+    }
+    let lines = &chats.active().unwrap().messages;
+    let ids: Vec<_> = lines.iter().map(|line| line.id).collect();
+    assert_eq!(chats.nearby_avatar(ids[0]), Some(&first));
+    assert_eq!(chats.nearby_avatar(ids[1]), Some(&second));
+    assert_eq!(chats.nearby_avatar(ids[2]), None);
+    assert_eq!(chats.nearby_avatar(ids[3]), None);
+    chats.open(Some(first.clone()));
+    chats.edit("For the first Alex".into());
+    chats.open(Some(second));
+    assert!(chats.active().unwrap().draft.is_empty());
+    assert_eq!(chats.nearby_avatar(ids[0]), None);
+    chats.open(Some(first));
+    assert_eq!(chats.active().unwrap().draft, "For the first Alex");
+    assert!(chats.snapshot().recent.is_empty());
+}

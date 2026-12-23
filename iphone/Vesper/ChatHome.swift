@@ -32,7 +32,7 @@ struct ChatHome: View {
                         .padding(.bottom, 10)
                 }
                 if let active {
-                    ConversationView(conversation: active, edit: chats.edit, send: send)
+                    ConversationView(conversation: active, chats: chats, send: send)
                         .id(active.peer?.id)
                 } else {
                     ChatsList(snapshot: snapshot, open: chats.open)
@@ -72,8 +72,10 @@ private struct ChatsList: View {
     var body: some View {
         ScrollView {
             LazyVStack(spacing: 0) {
-                heading("Friends", "\(snapshot.friends.filter(\.online).count) online")
-                if snapshot.friends.isEmpty {
+                heading("Friends", snapshot.connection == nil ? "\(snapshot.friends.filter(\.online).count) online" : "")
+                if snapshot.connection != nil {
+                    empty("Friends unavailable in the local simulator")
+                } else if snapshot.friends.isEmpty {
                     empty("No friends to show")
                 } else {
                     ScrollView(.horizontal) {
@@ -105,7 +107,7 @@ private struct ChatsList: View {
                             Avatar(person: row.peer, online: presence(row.peer), size: 45)
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(row.peer.name).font(.callout.weight(.semibold))
-                                Text(row.last.sender == nil ? "You · \(row.last.text)" : row.last.text)
+                                Text(row.last.preview)
                                     .font(.subheadline).foregroundStyle(Color.coveSecondary)
                             }
                             .lineLimit(1)

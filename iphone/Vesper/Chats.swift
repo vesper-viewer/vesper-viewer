@@ -20,9 +20,23 @@ struct Friend: Decodable {
 
 struct Message: Decodable, Identifiable {
     let id: UInt64
+    enum Source: String, Decodable {
+        case sample, avatar, object, system, pending, acknowledged, unconfirmed
+    }
+    let source: Source
     let sender: Person?
     let text: String
     let timestamp: TimeInterval
+
+    var preview: String {
+        switch source {
+        case .pending: "Sending · \(text)"
+        case .unconfirmed: "Unconfirmed · \(text)"
+        case .system: "System · \(text)"
+        case .object: "Object · \(text)"
+        default: sender == nil ? "You · \(text)" : text
+        }
+    }
 }
 
 struct Recent: Decodable {
@@ -35,9 +49,27 @@ struct Conversation: Decodable {
     let peer: Person?
     let messages: [Message]
     var draft: String
+    var error: String?
+    let typing: [Person]
+}
+
+struct Connection: Decodable {
+    let region: String?
+    let closed: Bool
+    let warning: String?
+    let profile: Profile?
+}
+
+struct Profile: Decodable {
+    enum Status: String, Decodable { case loading, ready, unavailable }
+    let id: String
+    let status: Status
+    let about: String?
+    let bornOn: String?
 }
 
 struct Snapshot: Decodable {
+    let connection: Connection?
     let friends: [Friend]
     let recent: [Recent]
     var active: Conversation?
@@ -86,9 +118,49 @@ final class Chats {
             vesper_edit(store, bytes.bindMemory(to: UInt8.self).baseAddress!, bytes.count - 1)
         }
         snapshot?.active?.draft = draft
+        snapshot?.active?.error = nil
     }
 
     #if COVE_PROOF
+    func connect(_ credentials: Credentials) async throws {
+        guard !credentials.username.utf8.contains(0), !credentials.password.utf8.contains(0),
+              vesper_login(store, credentials.username, credentials.password) else {
+            throw LocalFailure("Enter a local username and password.")
+        }
+        refresh()
+        while let connection = snapshot?.connection {
+            if connection.closed {
+                throw LocalFailure(connection.warning ?? "The local session ended.")
+            }
+            if connection.region != nil { return }
+            await poll()
+        }
+        throw LocalFailure("Couldn’t read the local session.")
+    }
+
+    func poll() async {
+        try? await Task.sleep(for: .milliseconds(100))
+        if vesper_poll(store) { refresh() }
+    }
+
+    func profile(_ message: Message?) {
+        vesper_profile(store, message?.id ?? 0)
+        refresh()
+    }
+
+    func send() {
+        vesper_send(store)
+        refresh()
+    }
+
+    func logout() async -> String? {
+        vesper_logout(store)
+        while snapshot?.connection?.closed == false {
+            await poll()
+        }
+        return snapshot?.connection?.warning
+    }
+
     convenience init(sample: String) {
         self.init()
         if sample == "empty" { return }

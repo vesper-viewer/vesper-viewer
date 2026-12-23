@@ -16,6 +16,11 @@ void vesper_nearby(VesperStore *store);
 void vesper_im(VesperStore *store, const char *id, const char *name);
 void vesper_edit(VesperStore *store, const uint8_t *bytes, size_t length);
 #ifdef COVE_PROOF
+bool vesper_login(VesperStore *store, const char *username, const char *password);
+bool vesper_poll(VesperStore *store);
+void vesper_profile(VesperStore *store, uint64_t message);
+void vesper_send(VesperStore *store);
+void vesper_logout(VesperStore *store);
 void vesper_sample(VesperStore *store, int64_t now, bool rosterOnly);
 void vesper_preview_reply(VesperStore *store, int64_t now);
 #endif

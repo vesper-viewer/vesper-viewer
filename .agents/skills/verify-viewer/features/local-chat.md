@@ -1,0 +1,30 @@
+# Check local chat
+
+Use Python 3, Docker with Compose and rustup. The script selects the toolchain in `rust-toolchain.toml`. Run from the viewer root. The first build downloads OpenSimulator and its dependencies. The test uses the region definition from the exact engine commit in Cargo.lock. Each run creates a separate Compose project and two synthetic accounts. For each session, check the region log for the same avatar ID going offline, root agent removal and capability removal. Check that the command tears down its containers and image. Keep the logs and test attachments private.
+
+## Two clients on Linux
+
+Run `scripts/test-local-chat`. Both clients call the same bridge as the iPhone inside a region with networking disabled. Look for Nearby and IM messages twice in each direction, matching avatar IDs, typing and region acknowledgements. Check that Ben’s profile matches the Nearby speaker. The test adds a second speaker to the local model with Ben’s name and an unknown ID. Switching between them must show the real profile only for Ben and an unavailable result for the other ID. The test also checks drafts, an oversized message, a final send at logout, the offline System reply and a rejected login. Ada signs out with a profile request in flight. Check that her next session starts without old messages, drafts or profile data and that the region removes both sessions.
+
+A region can remove an avatar without confirming sign-out to the client. In that case the app must warn that confirmation was missing. A region acknowledgement never proves delivery to a person.
+
+## One iPhone simulator and one terminal client
+
+Use the single booted device and output directory from [Walk through Cove](iphone.md). Keep Simulator.app closed. The Mac Compose override publishes TCP and UDP only at 127.0.0.1 on port 9000. Leave that port free. Use a fresh build directory for this checkout.
+
+```sh
+xcodebuild -project iphone/Vesper.xcodeproj -scheme Vesper -configuration Proof \
+  -destination "platform=iOS Simulator,id=$device" -derivedDataPath target/xcode \
+  -jobs 2 -parallel-testing-enabled NO build-for-testing
+scripts/test-local-chat --iphone "$device" "$out"
+xcrun xcresulttool export attachments --path "$out/LocalChat.xcresult" --output-path "$out/local"
+```
+
+The script runs the pinned engine’s terminal client as Ben. The UI test launches Proof with `COVE_LOCAL=1`, logs in as Ada and sends one Nearby message and one IM. Ben must see exactly those two messages from the same avatar and reply to each. Verify the test ran without skips and open each capture.
+
+- Check the local login label and Ada’s first sign-in and sign-out. On the second attempt, `COVE_HOLD_LOGIN=1` holds the successful result until the test taps **Cancel** and **Finish local login**. Check that chat stays hidden in **local-cancelling** and **local-cancelled**. The fields must stay empty after relaunch in **local-cancel-relaunched**. The test signs right back in as Ada without a retry delay. Check the region log for three removals of Ada and one of Ben.
+- Check the unavailable Friends row and the Welcome Area label. Check Ben’s speaker name and Ada’s region acknowledgement.
+- Tap Ben’s name. Check **View Profile** and **Send IM**. The profile must show Ben’s name and the creation date from the region. Check the draft in **local-profile-dismissed** after closing the sheet.
+- Check that **Send IM** opens an empty thread without sending in **local-im-empty**. Leave an IM draft, return to Nearby and reopen the IM from Ben’s name. Check both drafts, Ben’s reply, the recent IM and the empty login form in **local-signed-out** and **local-relaunched**.
+
+Follow the iPhone guide to remove the device. Do not use a real account.

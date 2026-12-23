@@ -1,0 +1,258 @@
+// SPDX-License-Identifier: MPL-2.0
+
+#![allow(unsafe_code)]
+
+use super::{local::*, *};
+use serde_json::Value;
+use std::time::{Duration, Instant};
+
+fn snapshot(store: &mut Store) -> Value {
+    vesper_poll(store);
+    let data = unsafe { CStr::from_ptr(vesper_snapshot(store)) };
+    serde_json::from_slice(data.to_bytes()).unwrap()
+}
+
+fn wait(store: &mut Store, check: impl Fn(&Value) -> bool) -> Value {
+    let start = Instant::now();
+    loop {
+        let state = snapshot(store);
+        if check(&state) {
+            return state;
+        }
+        assert!(start.elapsed() < Duration::from_secs(75), "{state}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn login(name: &CStr, password: &CStr) -> Store {
+    let mut store = Store::default();
+    assert!(unsafe { vesper_login(&mut store, name.as_ptr(), password.as_ptr()) });
+    store
+}
+
+fn edit(store: &mut Store, text: &str) {
+    unsafe { vesper_edit(store, text.as_ptr(), text.len()) }
+}
+
+fn im(store: &mut Store, person: &Value) {
+    let id = CString::new(person["id"].as_str().unwrap()).unwrap();
+    let name = CString::new(person["name"].as_str().unwrap()).unwrap();
+    unsafe { vesper_im(store, id.as_ptr(), name.as_ptr()) }
+}
+
+fn exchange(sender: &mut Store, receiver: &mut Store, text: &str) -> Value {
+    let before = snapshot(receiver)["active"]["messages"]
+        .as_array()
+        .unwrap()
+        .len();
+    edit(sender, text);
+    let state = wait(receiver, |s| {
+        !s["active"]["typing"].as_array().unwrap().is_empty()
+    });
+    let speaker = &state["active"]["typing"][0];
+    edit(sender, "");
+    wait(receiver, |s| s["active"]["typing"] == serde_json::json!([]));
+    for i in 0..2 {
+        edit(sender, text);
+        vesper_send(sender);
+        let n = before + i;
+        let received = wait(receiver, |s| s["active"]["messages"][n]["text"] == text);
+        let line = &received["active"]["messages"][n];
+        assert_eq!(line["sender"], *speaker);
+        assert_eq!(line["source"], "avatar");
+        let sent = wait(sender, |s| {
+            s["active"]["messages"][n]["source"] == "acknowledged"
+        });
+        assert_eq!(sent["active"]["messages"][n]["text"], text);
+        assert!(sent["active"]["messages"][n]["sender"].is_null());
+        assert_eq!(sent["active"]["draft"], "");
+        for state in [&sent, &received] {
+            let lines = state["active"]["messages"].as_array().unwrap();
+            assert_eq!(lines.len(), n + 1);
+            assert!(
+                lines
+                    .windows(2)
+                    .all(|pair| pair[0]["id"].as_u64() < pair[1]["id"].as_u64())
+            );
+        }
+    }
+    println!("{text} twice, typing and region acknowledgements for {speaker}");
+    speaker.clone()
+}
+
+fn logout(store: &mut Store) {
+    vesper_logout(store);
+    let state = wait(store, |s| s["connection"]["closed"] == true);
+    println!("Closed {}", state["connection"]);
+    let warning = &state["connection"]["warning"];
+    assert!(warning.is_null() || warning == "The region didn’t confirm sign-out.");
+    assert!(
+        state["active"]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|line| line["source"] != "pending")
+    );
+}
+
+#[test]
+fn disconnected_send_preserves_the_draft() {
+    let mut store = Store::default();
+    vesper_nearby(&mut store);
+    edit(&mut store, "keep this");
+    vesper_send(&mut store);
+    let state = snapshot(&mut store);
+    assert_eq!(state["active"]["draft"], "keep this");
+    assert_eq!(state["active"]["messages"], serde_json::json!([]));
+}
+
+#[test]
+#[ignore = "scripts/test-local-chat supplies a disposable region and synthetic accounts"]
+fn local_chat() {
+    let mut input = String::new();
+    std::io::stdin().read_line(&mut input).unwrap();
+    let password = CString::new(input.trim()).unwrap();
+    let mut a = login(c"Ada Resident", &password);
+    wait(&mut a, |s| s["connection"]["region"] == "Welcome Area");
+    let mut b = login(c"Ben", &password);
+    wait(&mut b, |s| s["connection"]["region"] == "Welcome Area");
+    vesper_nearby(&mut a);
+    vesper_nearby(&mut b);
+    let ada = exchange(&mut a, &mut b, "Ada nearby 🌊");
+    let ben = exchange(&mut b, &mut a, "Ben nearby 🌊");
+    assert_ne!(ada["id"], ben["id"]);
+    edit(&mut a, "nearby draft");
+    let line = snapshot(&mut a)["active"]["messages"][2]["id"]
+        .as_u64()
+        .unwrap();
+    vesper_profile(&mut a, line);
+    vesper_profile(&mut a, 0);
+    vesper_profile(&mut a, line);
+    let state = wait(&mut a, |s| {
+        s["connection"]["profile"]["status"] != "loading"
+    });
+    let profile = &state["connection"]["profile"];
+    println!("Profile {profile}");
+    assert_eq!(profile["id"], ben["id"]);
+    assert_eq!(profile["status"], "ready");
+    assert!(!profile["bornOn"].as_str().unwrap().is_empty());
+    vesper_profile(&mut a, 0);
+    let dismissed = snapshot(&mut a);
+    assert!(dismissed["connection"]["profile"].is_null());
+    assert_eq!(dismissed["active"]["draft"], "nearby draft");
+    assert_eq!(dismissed["active"]["messages"].as_array().unwrap().len(), 4);
+    assert_eq!(dismissed["recent"], serde_json::json!([]));
+    switch_same_name_profiles(&mut a, line, &ben);
+    im(&mut a, &ben);
+    im(&mut b, &ada);
+    edit(&mut a, "private draft");
+    vesper_nearby(&mut a);
+    assert_eq!(snapshot(&mut a)["active"]["draft"], "nearby draft");
+    im(&mut a, &ben);
+    assert_eq!(snapshot(&mut a)["active"]["draft"], "private draft");
+    assert_eq!(exchange(&mut a, &mut b, "Ada IM"), ada);
+    assert_eq!(exchange(&mut b, &mut a, "Ben IM"), ben);
+    let long = "🌊".repeat(256);
+    edit(&mut a, &long);
+    vesper_send(&mut a);
+    let rejected = snapshot(&mut a);
+    assert_eq!(rejected["active"]["draft"], long);
+    assert!(
+        rejected["active"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("1023")
+    );
+    edit(&mut b, "last before logout");
+    vesper_send(&mut b);
+    logout(&mut b);
+    wait(&mut a, |s| {
+        s["recent"][0]["last"]["text"] == "last before logout"
+    });
+    wait_for_removal(&ben, 1);
+    edit(&mut a, "offline");
+    vesper_send(&mut a);
+    let failure = wait(&mut a, |s| s["recent"][0]["last"]["source"] == "system");
+    assert_eq!(failure["recent"][0]["peer"], ben);
+    assert!(
+        failure["recent"][0]["last"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("not logged in")
+    );
+    vesper_nearby(&mut a);
+    vesper_profile(&mut a, line);
+    logout(&mut a);
+    drop(a);
+    wait_for_removal(&ada, 1);
+    let mut fresh = login(c"Ada", &password);
+    let ready = wait(&mut fresh, |s| s["connection"]["region"] == "Welcome Area");
+    assert!(ready["active"].is_null());
+    assert_eq!(ready["recent"], serde_json::json!([]));
+    vesper_nearby(&mut fresh);
+    let nearby = snapshot(&mut fresh);
+    assert_eq!(nearby["active"]["draft"], "");
+    assert_eq!(nearby["active"]["messages"], serde_json::json!([]));
+    assert!(nearby["connection"]["profile"].is_null());
+    logout(&mut fresh);
+    wait_for_removal(&ada, 2);
+    println!("Fresh sign-in had no prior messages, draft or profile. Both sessions removed.");
+    let mut refused = login(c"Ada", c"wrong");
+    let state = wait(&mut refused, |s| s["connection"]["closed"] == true);
+    assert!(
+        state["connection"]["warning"]
+            .as_str()
+            .unwrap()
+            .contains("refused")
+    );
+    assert!(state["recent"].as_array().unwrap().is_empty());
+}
+
+fn wait_for_removal(avatar: &Value, count: usize) {
+    let removed = format!("Remove caps for agent {}", avatar["id"].as_str().unwrap());
+    let start = Instant::now();
+    while std::fs::read_to_string("OpenSim.log")
+        .unwrap()
+        .matches(&removed)
+        .count()
+        < count
+    {
+        assert!(start.elapsed() < Duration::from_secs(30), "{removed}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn switch_same_name_profiles(store: &mut Store, real_line: u64, ben: &Value) {
+    let missing = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    store.chats.receive(
+        None,
+        Person {
+            id: missing.into(),
+            name: ben["name"].as_str().unwrap().into(),
+        },
+        "Same name, unknown avatar".into(),
+        0,
+        vesper_core::Source::Avatar,
+    );
+    let missing_line = store.chats.active().unwrap().messages.last().unwrap().id;
+    vesper_profile(store, real_line);
+    vesper_profile(store, missing_line);
+    let state = wait(store, |s| s["connection"]["profile"]["status"] != "loading");
+    let profile = &state["connection"]["profile"];
+    println!("Same name, missing profile {profile}");
+    assert_eq!(
+        profile,
+        &serde_json::json!({"id": missing, "status": "unavailable"})
+    );
+
+    vesper_profile(store, missing_line);
+    vesper_profile(store, real_line);
+    let state = wait(store, |s| s["connection"]["profile"]["status"] != "loading");
+    assert_eq!(state["connection"]["profile"]["id"], ben["id"]);
+    assert_eq!(state["connection"]["profile"]["status"], "ready");
+    vesper_profile(store, 0);
+    let dismissed = snapshot(store);
+    assert!(dismissed["connection"]["profile"].is_null());
+    assert_eq!(dismissed["active"]["draft"], "nearby draft");
+    assert_eq!(dismissed["recent"], serde_json::json!([]));
+}

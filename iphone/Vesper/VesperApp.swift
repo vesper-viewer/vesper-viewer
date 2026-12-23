@@ -14,6 +14,8 @@ struct VesperApp: App {
                     SampleChats(scene: scene)
                 } else if let service = ProcessInfo.processInfo.environment["SIGN_IN_SAMPLE"] {
                     SampleSignIn(id: service)
+                } else if ProcessInfo.processInfo.environment["COVE_LOCAL"] == "1" {
+                    LocalChat()
                 } else {
                     Welcome(signIn: signIn)
                 }
@@ -54,6 +56,7 @@ extension Color {
 
 struct Welcome: View {
     @Bindable var signIn: SignIn
+    var heading = "Log in to Second Life"
     @FocusState private var focus: Field?
 
     private enum Field { case username, password }
@@ -67,7 +70,7 @@ struct Welcome: View {
                 }
                 .padding(.top, 30)
                 .padding(.bottom, 197)
-                Text("Log in to Second Life")
+                Text(heading)
                     .font(.title3.weight(.semibold))
                     .padding(.bottom, 22)
                 VStack(spacing: 12) {

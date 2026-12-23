@@ -2,11 +2,13 @@
 
 Vesper Viewer is an independent, mobile-first viewer for Second Life. We’re starting on iPhone with friends, instant messages, and nearby chat. The goal is to let you stay in touch without loading a 3D scene.
 
-The viewer will use [Vesper Engine](https://github.com/vesper-viewer/vesper-engine) for its connection to Second Life.
+The iPhone simulator uses [Vesper Engine](https://github.com/vesper-viewer/vesper-engine) to connect to a local OpenSimulator region.
 
 ## Status
 
-The iPhone app opens on the illustrated Cove welcome screen. You can type a username and password, but **Log in** stays disabled because the app has no connection to Second Life yet. The simulator walkthrough uses isolated samples to exercise sign-in, Friends, recent IMs and Nearby. Only the Proof configuration includes samples.
+Debug and Release open the illustrated Cove welcome screen with sign-in disabled. The Proof configuration adds isolated samples and an opt-in connection to a local OpenSimulator. Use only synthetic accounts. There is no connection to Second Life yet.
+
+In local mode, tap a speaker’s name in Nearby to view their profile or open an IM. Each conversation keeps its own draft until you send it or sign out. Acknowledgements confirm that the region received a message. The recipient may still be offline. Friends and presence are unavailable in local mode.
 
 In the Proof walkthrough, Vesper saves one accepted login in the iPhone Keychain and signs in automatically on relaunch. Only that iPhone can read the item while unlocked. A failed attempt saves nothing. If you cancel and the service accepts the login later, Vesper closes that session. **Sign out** removes the saved login and returns to an empty form.
 
@@ -37,7 +39,7 @@ xcodebuild -project iphone/Vesper.xcodeproj -scheme Vesper -configuration Debug 
   -destination 'generic/platform=iOS Simulator' -derivedDataPath target/xcode build
 ```
 
-Follow the [simulator walkthrough](.agents/skills/verify-viewer/features/iphone.md) to run the app and inspect the screens. No account is needed.
+Follow the [simulator walkthrough](.agents/skills/verify-viewer/features/iphone.md) to run the app and inspect the screens. The [local chat walkthrough](.agents/skills/verify-viewer/features/local-chat.md) creates two disposable accounts.
 
 ## License
 

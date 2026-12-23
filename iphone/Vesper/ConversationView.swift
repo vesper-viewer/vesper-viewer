@@ -4,15 +4,16 @@ import SwiftUI
 
 struct ConversationView: View {
     let conversation: Conversation
-    let edit: @MainActor @Sendable (String) -> Void
+    let chats: Chats
     let send: () -> Void
+    @State private var selection: Person?
 
     var body: some View {
         VStack(spacing: 8) {
             ScrollView {
                 LazyVStack(spacing: 18) {
                     ForEach(conversation.messages) { message in
-                        Bubble(message: message, nearby: conversation.peer == nil)
+                        Bubble(message: message, nearby: conversation.peer == nil, chats: chats, selection: $selection)
                     }
                 }
                 .padding(.vertical, 16)
@@ -24,9 +25,18 @@ struct ConversationView: View {
                     Text("No messages yet").foregroundStyle(Color.coveSecondary)
                 }
             }
+            if let error = conversation.error {
+                Text(error).font(.footnote)
+            }
+            if !conversation.typing.isEmpty {
+                let names = conversation.typing.map(\.name).formatted()
+                Text(conversation.typing.count == 1 ? "\(names) is typing…" : "\(names) are typing…")
+                    .font(.footnote).foregroundStyle(Color.coveSecondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             HStack(spacing: 8) {
                 let prompt = conversation.peer.map { "Message \($0.shortName)" } ?? "Say something nearby"
-                TextField(prompt, text: Binding(get: { conversation.draft }, set: edit),
+                TextField(prompt, text: Binding(get: { conversation.draft }, set: chats.edit),
                           prompt: Text(prompt).foregroundColor(.coveSecondary), axis: .vertical)
                     .accessibilityIdentifier("composer")
                     .font(.callout)
@@ -44,15 +54,62 @@ struct ConversationView: View {
                 .accessibilityLabel("Send")
                 .disabled(conversation.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
+            .disabled(chats.snapshot?.connection?.closed == true)
             .overlay(RoundedRectangle(cornerRadius: 24).stroke(.white.opacity(0.2)))
             .padding(.bottom, 5)
         }
+        #if COVE_PROOF
+        .sheet(item: $selection, onDismiss: { chats.profile(nil) }) { person in
+            AvatarProfile(person: person, chats: chats)
+        }
+        #endif
     }
 }
 
 private struct Bubble: View {
     let message: Message
     let nearby: Bool
+    let chats: Chats
+    @Binding var selection: Person?
+
+    private var status: String? {
+        switch message.source {
+        case .pending: "Sending…"
+        case .acknowledged: "Received by region"
+        case .unconfirmed: "Unconfirmed · May have arrived"
+        case .system: "System"
+        case .object: "Object"
+        default: nil
+        }
+    }
+
+    @ViewBuilder
+    private func speaker(_ person: Person) -> some View {
+        #if COVE_PROOF
+        if message.source == .avatar {
+            Menu {
+                Button("View Profile") {
+                    chats.profile(message)
+                    selection = person
+                }
+                Button("Send IM") { chats.open(person) }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(person.name)
+                    Image(systemName: "chevron.down").font(.caption2)
+                }
+                .padding(.vertical, 5)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel(person.name)
+            .accessibilityIdentifier("speaker-\(person.id)")
+        } else {
+            Text(person.name)
+        }
+        #else
+        Text(person.name)
+        #endif
+    }
 
     var body: some View {
         let mine = message.sender == nil
@@ -60,7 +117,7 @@ private struct Bubble: View {
             if mine { Spacer(minLength: 32) }
             VStack(alignment: .leading, spacing: 4) {
                 if nearby, let sender = message.sender {
-                    Text(sender.name)
+                    speaker(sender)
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(sender.speakerColor)
                         .padding(.leading, 8)
@@ -76,6 +133,10 @@ private struct Bubble: View {
                                                            bottomTrailingRadius: mine ? 4 : 18,
                                                            topTrailingRadius: 18))
                     .accessibilityLabel(mine ? "You, \(message.text)" : message.text)
+                if let status {
+                    Text(status).font(.caption).foregroundStyle(Color.coveSecondary)
+                        .padding(.horizontal, 8)
+                }
             }
             if !mine { Spacer(minLength: 32) }
         }
