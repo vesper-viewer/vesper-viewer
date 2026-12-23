@@ -28,7 +28,11 @@ If the region supports offline storage, Cove requests stored IMs when Chats open
 
 Switching apps keeps the current login, verification prompt or chat open. iOS can suspend the app. If the region stops responding, Cove tries the saved login once when active. If the region ends the session, Cove stays disconnected.
 
-Messages and drafts stay in memory for the same avatar across a normal background and return. Cove never resends them automatically. Signing out, changing accounts or ending the process clears that history, including unread messages.
+Cove keeps sent and received direct messages on this iPhone until you clear them. Sign out to hide them and forget your login and device trust. Sign back in to the same account to see your recent conversations and unread messages. Open a DM from Chats, Friends or a speaker in Nearby. Tap **Earlier messages** for older history or **More conversations** for older chats. A send interrupted before confirmation returns as unconfirmed. Cove never resends it automatically.
+
+To delete this account’s DMs from this iPhone, tap the trash button in Chats and confirm **Clear history**. Other accounts keep their history. This doesn’t delete messages on a server or someone else’s device. Nearby messages and unsent drafts stay in memory only. They survive app switching and reconnecting as the same avatar, and disappear on sign-out or process exit.
+
+The app stores DMs in a protected folder excluded from backup and sync, separate for each service and authenticated avatar. If Cove can’t open or update history, it warns you. Messages received or sent while saving is unavailable may be lost when you sign out or quit. Check available storage and sign in again to retry.
 
 Vesper saves an accepted login in the iPhone Keychain and signs in automatically on relaunch. Second Life and the simulator tests use separate Keychain items. Only that iPhone can read the item while unlocked. A failed attempt saves nothing. If you cancel and the service accepts the login later, Vesper closes that session. **Sign out** removes the saved login and returns to an empty form. It stays available after a failed or cancelled automatic login. Cancelling a switch to a different account keeps your previous conversations and drafts private until you sign back in as the same avatar.
 

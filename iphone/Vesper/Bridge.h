@@ -11,6 +11,8 @@ VesperStore *vesper_create(void);
 void vesper_destroy(VesperStore *store);
 // Copy before the next call or destruction. All string arguments borrow Swift UTF-8.
 const char *vesper_snapshot(VesperStore *store);
+void vesper_earlier(VesperStore *store);
+void vesper_more_chats(VesperStore *store);
 void vesper_close(VesperStore *store);
 void vesper_nearby(VesperStore *store);
 void vesper_im(VesperStore *store, const char *id, const char *name);
@@ -24,7 +26,8 @@ bool vesper_login(VesperStore *store, const char *username, const char *password
 int64_t vesper_take_trust(VesperStore *store, uint8_t *output, size_t capacity);
 bool vesper_needs_code(const VesperStore *store);
 bool vesper_verify(VesperStore *store, const char *code);
-void vesper_start_inbox(VesperStore *store);
+void vesper_start_inbox(VesperStore *store, const char *directory);
+void vesper_clear_history(VesperStore *store);
 bool vesper_poll(VesperStore *store);
 // Borrowed until the next store call. Copy the bytes before releasing the ticket.
 typedef struct {

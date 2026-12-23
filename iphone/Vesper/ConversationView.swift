@@ -12,6 +12,9 @@ struct ConversationView: View {
         VStack(spacing: 8) {
             ScrollView {
                 LazyVStack(spacing: 18) {
+                    if conversation.earlier, chats.snapshot?.historyWarning == nil {
+                        Button("Earlier messages", action: chats.earlier).frame(minHeight: 44)
+                    }
                     ForEach(conversation.messages) { message in
                         Bubble(message: message, nearby: conversation.peer == nil, chats: chats, selection: $selection)
                     }

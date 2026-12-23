@@ -69,6 +69,8 @@ fn ask_for_code(steps: &Sender<LoginStep>) -> Result<String, LoginError> {
 pub(super) struct Session {
     pub(super) connection: Connection,
     avatar: Option<Uuid>,
+    service: &'static str,
+    deferred: Option<Vec<Event>>,
     returning: Option<(Uuid, Conversations)>,
     client: std::sync::Arc<Client>,
     login: Option<Receiver<LoginStep>>,
@@ -212,6 +214,18 @@ impl Session {
         let (client, events) = Client::new();
         let (send, login) = channel();
         let client = std::sync::Arc::new(client);
+        let namespace = match service {
+            #[cfg(feature = "preview")]
+            Service::Local { https, .. } => {
+                if https {
+                    "proofTLS"
+                } else {
+                    "proof"
+                }
+            }
+            #[cfg(feature = "ios-login")]
+            Service::SecondLife { .. } => "secondLife",
+        };
         let worker = client.clone();
         std::thread::spawn(move || {
             let result = service.login(&worker, credentials, &send);
@@ -220,6 +234,8 @@ impl Session {
         Self {
             client,
             avatar: None,
+            service: namespace,
+            deferred: Some(Vec::new()),
             returning: None,
             login: Some(login),
             reply: None,
@@ -287,8 +303,12 @@ impl Session {
                 }
             }
         }
+        self.events(chats, Vec::new())
+    }
+
+    fn events(&mut self, chats: &mut Conversations, deferred: Vec<Event>) -> bool {
         let mut changed = false;
-        for event in self.events.try_iter() {
+        for event in deferred.into_iter().chain(self.events.try_iter()) {
             changed = true;
             match event {
                 Event::Active { .. } if self.cancelled => continue,
@@ -318,6 +338,13 @@ impl Session {
                     chats.update_friend(friend(entry));
                 }
                 Event::OfflineRequestUnconfirmed => self.connection.offline_unconfirmed = true,
+                Event::OfflineMessage { .. } | Event::Message { .. } | Event::Typing { .. }
+                    if self.deferred.is_some() =>
+                {
+                    if !self.cancelled {
+                        self.deferred.as_mut().unwrap().push(event);
+                    }
+                }
                 Event::OfflineMessage {
                     from,
                     text,
@@ -367,6 +394,9 @@ impl Session {
                     self.pictures = pictures::Pictures::default();
                     self.trust = None;
                     self.inbox_pending = false;
+                    for (_, pending) in self.pending.drain() {
+                        chats.settle(pending, false);
+                    }
                     chats.disconnected();
                     self.typing = None;
                     let can_reconnect = self.connection.region.is_some()
@@ -526,9 +556,11 @@ fn begin(store: &mut Store, username: &CStr, password: &CStr, service: Service) 
 fn replace_session(store: &mut Store, mut session: Session) {
     if let Some(previous) = store.session.take() {
         let history = std::mem::take(&mut store.chats);
-        session.returning = previous
-            .returning
-            .or_else(|| previous.avatar.map(|id| (id, history)));
+        if session.service == previous.service {
+            session.returning = previous
+                .returning
+                .or_else(|| previous.avatar.map(|id| (id, history)));
+        }
     }
     store.session = Some(session);
 }
@@ -564,14 +596,39 @@ pub(super) unsafe extern "C" fn vesper_verify(store: &mut Store, code: *const c_
 // Retrieval can remove stored IMs. Region entry alone does not mean Cove accepted the login.
 #[expect(unsafe_code)]
 #[unsafe(no_mangle)]
-pub(super) extern "C" fn vesper_start_inbox(store: &mut Store) {
+pub(super) unsafe extern "C" fn vesper_start_inbox(store: &mut Store, directory: *const c_char) {
+    // SAFETY: Swift lends the protected directory path for this call, or an empty string on failure.
+    let path = unsafe { CStr::from_ptr(directory) }
+        .to_str()
+        .unwrap_or_default();
+    start_inbox(store, std::path::Path::new(path));
+}
+
+fn start_inbox(store: &mut Store, directory: &std::path::Path) {
     if let Some(session) = &mut store.session
         && !session.cancelled
         && std::mem::take(&mut session.inbox_pending)
     {
         session.returning = None;
+        if let Some(owner) = session.avatar {
+            store.chats.restore(directory, session.service, owner);
+        }
+        let deferred = session.deferred.take().unwrap_or_default();
         session.connection.offline_unconfirmed = session.client.start_inbox().is_err();
+        session.events(&mut store.chats, deferred);
+    }
+}
+
+#[expect(unsafe_code)]
+#[unsafe(no_mangle)]
+extern "C" fn vesper_clear_history(store: &mut Store) {
+    if let Some(session) = &mut store.session
+        && !session.cancelled
+        && !session.inbox_pending
+        && session.avatar.is_some()
+    {
         session.poll(&mut store.chats);
+        store.chats.clear_history();
     }
 }
 
@@ -590,7 +647,7 @@ pub(super) extern "C" fn vesper_send(store: &mut Store) {
     let Some(session) = &mut store.session else {
         return;
     };
-    if session.cancelled || session.connection.region.is_none() {
+    if session.cancelled || session.connection.region.is_none() || session.inbox_pending {
         return;
     }
     session.poll(&mut store.chats);
@@ -607,12 +664,24 @@ pub(super) extern "C" fn vesper_send(store: &mut Store) {
         return;
     };
     session.typing(None);
-    match session.client.send(to, &active.draft) {
+    let invalid = if active.draft.len() > 1023 {
+        Some(SendError::TooLong)
+    } else if active.draft.contains('\0') {
+        Some(SendError::InvalidText)
+    } else {
+        None
+    };
+    if let Some(error) = invalid {
+        store.chats.rejected(format!("Not sent, {error}."));
+        return;
+    }
+    let text = active.draft.clone();
+    let pending = store.chats.accepted(now());
+    match session.client.send(to, &text) {
         Ok(id) => {
-            session.pending.insert(id, store.chats.accepted(now()));
+            session.pending.insert(id, pending);
         }
-        Err(SendError::NotActive) if !active.draft.contains('\0') => store.chats.failed(now()),
-        Err(error) => store.chats.rejected(format!("Not sent, {error}.")),
+        Err(_) => store.chats.refused(pending),
     }
 }
 
@@ -678,6 +747,8 @@ fn test_session(events: Receiver<Event>) -> Session {
         connection: Connection::default(),
         client: Client::new().0.into(),
         avatar: None,
+        service: "proof",
+        deferred: None,
         returning: None,
         login: None,
         reply: None,
@@ -950,7 +1021,7 @@ fn only_a_committed_account_switch_discards_the_previous_chat() {
                 if matches!(action, Switch::CancelLate) {
                     vesper_logout(&mut store);
                 }
-                vesper_start_inbox(&mut store);
+                start_inbox(&mut store, std::path::Path::new(""));
                 events.send(Event::Closed(CloseReason::LoggedOut)).unwrap();
                 vesper_poll(&mut store);
             }
@@ -1116,6 +1187,49 @@ mod inbox_tests {
         session.poll(&mut chats);
         assert!(!session.connection.friends_available);
         assert!(chats.snapshot().friends.is_empty());
+    }
+
+    #[test]
+    fn messages_during_entry_wait_for_acceptance_and_follow_saved_history() {
+        let folder = std::env::temp_dir().join(format!("vesper-entry-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        let owner = Uuid::from_u128(1);
+        let peer = Uuid::from_u128(2);
+        for (cancel, count) in [(false, 1), (true, 0), (false, 2)] {
+            let (sender, events) = channel();
+            let mut session = test_session(events);
+            session.avatar = Some(owner);
+            session.deferred = Some(Vec::new());
+            let mut store = Store {
+                session: Some(session),
+                ..Store::default()
+            };
+            sender
+                .send(Event::Active {
+                    region: "test".into(),
+                })
+                .unwrap();
+            sender
+                .send(Event::Message {
+                    conversation: Target::Im(peer),
+                    from: Speaker {
+                        id: peer,
+                        name: "Alex".into(),
+                        kind: SpeakerKind::Avatar,
+                    },
+                    text: "arrived".into(),
+                })
+                .unwrap();
+            vesper_poll(&mut store);
+            assert!(store.chats.snapshot().recent.is_empty());
+            if cancel {
+                vesper_logout(&mut store);
+            }
+            start_inbox(&mut store, &folder);
+            start_inbox(&mut store, &folder);
+            assert_eq!(store.chats.snapshot().unread, count);
+        }
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

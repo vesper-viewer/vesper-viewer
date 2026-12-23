@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
+mod history;
+
 use serde::Serialize;
 use std::cmp::Reverse;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -32,7 +34,7 @@ pub enum Source {
 
 pub struct Pending {
     conversation: usize,
-    message: usize,
+    message: u64,
 }
 
 #[derive(Serialize)]
@@ -60,6 +62,7 @@ impl Message {
 pub struct Conversation {
     pub peer: Option<Person>,
     pub messages: Vec<Message>,
+    pub earlier: bool,
     pub draft: String,
     pub typing: Vec<Person>,
     pub error: Option<String>,
@@ -78,6 +81,10 @@ pub struct Recent<'a> {
 pub struct Snapshot<'a> {
     pub friends: &'a [Friend],
     pub recent: Vec<Recent<'a>>,
+    pub unread: usize,
+    pub more: bool,
+    #[serde(rename = "historyWarning")]
+    pub history_warning: Option<&'static str>,
     pub active: Option<&'a Conversation>,
 }
 
@@ -87,6 +94,8 @@ pub struct Conversations {
     conversations: Vec<Conversation>,
     active: Option<usize>,
     last_id: u64,
+    unread: usize,
+    history: history::History,
 }
 
 impl Conversations {
@@ -170,6 +179,7 @@ impl Conversations {
         let conversation = &mut self.conversations[index];
         if conversation.peer.is_some() && sender.is_some() && self.active != Some(index) {
             conversation.unread += 1;
+            self.unread += 1;
         }
         self.last_id += 1;
         conversation.messages.push(Message {
@@ -180,6 +190,7 @@ impl Conversations {
             timestamp,
             retry: None,
         });
+        self.history.append(conversation);
     }
 
     pub fn accepted(&mut self, timestamp: i64) -> Pending {
@@ -187,31 +198,37 @@ impl Conversations {
         let active = &mut self.conversations[index];
         let text = std::mem::take(&mut active.draft);
         active.error = None;
-        let message = active.messages.len();
         let peer = active.peer.clone();
         self.append(peer, None, text, timestamp, Source::Pending);
         Pending {
             conversation: index,
-            message,
+            message: self.last_id,
         }
     }
 
     pub fn settle(&mut self, pending: Pending, acknowledged: bool) {
-        let message = &mut self.conversations[pending.conversation].messages[pending.message];
-        message.source = if acknowledged {
-            Source::Acknowledged
-        } else {
-            Source::Unconfirmed
-        };
-        message.refresh_retry();
+        self.finish(
+            pending,
+            if acknowledged {
+                Source::Acknowledged
+            } else {
+                Source::Unconfirmed
+            },
+        );
     }
 
-    /// The transport refused this send before it could reach the region.
-    pub fn failed(&mut self, timestamp: i64) {
-        let pending = self.accepted(timestamp);
-        let message = &mut self.conversations[pending.conversation].messages[pending.message];
-        message.source = Source::Failed;
+    pub fn refused(&mut self, pending: Pending) {
+        self.finish(pending, Source::Failed);
+    }
+
+    fn finish(&mut self, pending: Pending, source: Source) {
+        let chat = &mut self.conversations[pending.conversation];
+        let Some(message) = chat.messages.iter_mut().find(|m| m.id == pending.message) else {
+            return;
+        };
+        message.source = source;
         message.refresh_retry();
+        self.history.update(chat.peer.as_ref(), message);
     }
 
     /// Consume a single retry from the current chat. An immediate refusal
@@ -222,22 +239,26 @@ impl Conversations {
         send: impl FnOnce(&str) -> Option<T>,
     ) -> Option<(T, Pending)> {
         let conversation = self.active?;
-        let (message, row) = self.conversations[conversation]
+        let chat = &mut self.conversations[conversation];
+        let row = chat
             .messages
             .iter_mut()
-            .enumerate()
-            .find(|(_, row)| row.retry == Some(ticket) && row.sender.is_none())?;
+            .find(|row| row.retry == Some(ticket) && row.sender.is_none())?;
+        let previous = row.source;
+        row.source = Source::Pending;
+        self.history.update(chat.peer.as_ref(), row);
         let Some(id) = send(&row.text) else {
+            row.source = previous;
+            self.history.update(chat.peer.as_ref(), row);
             row.refresh_retry();
             return None;
         };
-        row.source = Source::Pending;
         row.retry = None;
         Some((
             id,
             Pending {
                 conversation,
-                message,
+                message: row.id,
             },
         ))
     }
@@ -287,12 +308,19 @@ impl Conversations {
 
     pub fn open(&mut self, peer: Option<Person>) {
         let index = self.find_or_create(peer);
-        self.conversations[index].unread = 0;
-        self.conversations[index]
-            .messages
-            .iter_mut()
-            .for_each(Message::refresh_retry);
         self.active = Some(index);
+        if self.conversations[index].messages.len() <= history::PAGE {
+            self.earlier();
+        }
+        let chat = &mut self.conversations[index];
+        if let Some(peer) = &chat.peer
+            && chat.unread > 0
+        {
+            self.unread -= chat.unread;
+            chat.unread = 0;
+            self.history.read(peer);
+        }
+        chat.messages.iter_mut().for_each(Message::refresh_retry);
     }
 
     pub fn close(&mut self) {
@@ -322,6 +350,9 @@ impl Conversations {
         Snapshot {
             friends: &self.friends,
             recent,
+            unread: self.unread,
+            more: self.history.before.is_some(),
+            history_warning: self.history.warning,
             active: self.active(),
         }
     }
@@ -341,10 +372,11 @@ impl Conversations {
             self.conversations[index].peer = peer;
             return index;
         }
-        self.conversations.push(Conversation {
-            peer,
-            ..Conversation::default()
-        });
+        let mut chat = id
+            .and_then(|id| self.history.lookup(id))
+            .unwrap_or_default();
+        chat.peer = peer;
+        self.conversations.push(chat);
         self.conversations.len() - 1
     }
 }

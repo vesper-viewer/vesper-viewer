@@ -7,6 +7,8 @@ struct ChatHome: View {
     let region: String?
     let send: () -> Void
 
+    @State private var confirmingClear = false
+
     var body: some View {
         if let snapshot = chats.snapshot {
             let active = snapshot.active
@@ -22,9 +24,26 @@ struct ChatHome: View {
                     Text(active?.peer?.name ?? (nearby ? "Nearby chat" : "Chats"))
                         .font(.title.bold()).tracking(-0.8).accessibilityAddTraits(.isHeader)
                     Spacer()
+                    #if COVE_PROOF || COVE_DEVICE
+                    if active == nil, snapshot.connection != nil, !snapshot.recent.isEmpty, snapshot.historyWarning == nil {
+                        Button("Clear DM history", systemImage: "trash") { confirmingClear = true }
+                            .labelStyle(.iconOnly)
+                            .foregroundStyle(Color.coveSecondary)
+                            .frame(width: 44, height: 44)
+                            .alert("Clear DM history?", isPresented: $confirmingClear) {
+                                Button("Cancel", role: .cancel) {}
+                                Button("Clear history", role: .destructive, action: chats.clearHistory)
+                            } message: {
+                                Text("Delete all direct messages for this account from this iPhone? This can’t be undone.")
+                            }
+                    }
+                    #endif
                     Image(.mark).resizable().frame(width: 27, height: 27).accessibilityHidden(true)
                 }
                 .padding(.vertical, 9)
+                if let warning = snapshot.historyWarning {
+                    Text(warning).font(.footnote).padding(.bottom, 8)
+                }
                 if nearby, let region {
                     Label(region, systemImage: "mappin.and.ellipse")
                         .font(.footnote).foregroundStyle(Color.coveSecondary)
@@ -102,7 +121,7 @@ private struct ChatsList: View {
                     }
                     .scrollIndicators(.hidden)
                 }
-                heading("Instant messages", "\(snapshot.recent.reduce(0) { $0 + $1.unread }) unread")
+                heading("Instant messages", "\(snapshot.unread) unread")
                 if snapshot.connection?.offlineUnconfirmed == true {
                     empty("Couldn’t confirm the check for offline messages.")
                 }
@@ -140,7 +159,10 @@ private struct ChatsList: View {
                     }
                     .accessibilityIdentifier("recent-\(row.peer.id)")
                 }
-                if snapshot.recent.isEmpty && snapshot.connection?.offlineUnconfirmed != true {
+                if snapshot.more, snapshot.historyWarning == nil {
+                    Button("More conversations", action: chats.moreChats).frame(minHeight: 44)
+                }
+                if snapshot.recent.isEmpty && snapshot.connection?.offlineUnconfirmed != true && snapshot.historyWarning == nil {
                     empty("No instant messages yet")
                 }
             }

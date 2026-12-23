@@ -111,6 +111,7 @@ final class VerificationTests: XCTestCase {
         app.buttons["Chats"].tap()
         let friend = app.buttons.matching(NSPredicate(format: "label == 'Bea Sea'")).firstMatch
         let recipient = String(friend.identifier.dropFirst("friend-".count))
+        let otherID = twins.first { $0.identifier != "friend-" + recipient }!.identifier
         friend.tap()
         composer.tap()
         composer.typeText("Private test")
@@ -158,6 +159,17 @@ final class VerificationTests: XCTestCase {
         XCTAssertTrue(app.buttons["Nearby"].waitForExistence(timeout: 75))
         XCTAssertFalse(code.exists)
         capture("remembered")
+        let restored = app.buttons["recent-" + recipient]
+        XCTAssertTrue(restored.waitForExistence(timeout: 10))
+        restored.tap()
+        checkBubble("Private test", "Received by region")
+        XCTAssertFalse(app.buttons["Retry"].exists)
+        XCTAssertFalse(app.buttons["Send"].isEnabled)
+        capture("history-retried")
+        app.buttons["Chats"].tap()
+        app.buttons[otherID].tap()
+        XCTAssertTrue(app.staticTexts["No messages yet"].waitForExistence(timeout: 5))
+        capture("history-same-name")
         app.buttons["Sign out"].tap()
         assertEmptyForm()
         app.terminate()
