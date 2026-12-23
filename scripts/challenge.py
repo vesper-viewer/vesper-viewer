@@ -139,7 +139,8 @@ def walkthrough(device, directory, password, run_ui):
                 assert server.requests == 0
                 print("Wrong certificate refused before HTTP", flush=True)
             else:
-                expected = ["challenge", "challenge", "reject", "challenge", "repeat",
+                expected = ["challenge", "challenge", "challenge", "reject", "challenge", "repeat",
+                            "challenge", "accept",
                             "challenge", "accept", "challenge", "accept"]
                 assert server.events == expected and server.requests == len(expected), server.events
                 print("HTTPS requests:", *server.events, flush=True)

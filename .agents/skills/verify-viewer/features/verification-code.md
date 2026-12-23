@@ -14,8 +14,8 @@ done
 Both tests must run without skipping. Inspect all captures and the request summary.
 
 - **Certificate** uses a leaf signed by the test CA for a different IP. Expect a connection error and no prompt. The server must observe a connection and zero HTTP requests.
-- **Challenge** uses a matching certificate. Check the six-digit prompt. Five digits keep Verify disabled. The test checks visible leading zeros without attaching a completed code. Cancel returns to the empty form without a retry. A refusal and a repeated challenge each end that attempt.
-- The server expects five initial requests and four answers. Only the two accepted answers start a real region login. The test cancels one after acceptance and checks the empty form on relaunch. The next attempt enters Chats. Sign out and relaunch to check that the saved login is gone. Check both server removals, offline records and capability removals.
+- **Challenge** uses a matching certificate. Check the six-digit prompt. Five digits keep Verify disabled. The test checks visible leading zeros without attaching a completed code. Cancel returns to the empty form without a retry. Go Home during a second challenge. Returning must show the empty form without a retry. A refusal and a repeated challenge each end that attempt.
+- The server expects seven initial requests and five answers. Only the three accepted answers start a real region login. The test cancels one after acceptance and checks the empty form on relaunch. The next attempt enters Chats. Go Home and immediately return. Check that a fresh code is required and Chats reopens in **verified-return**. Sign out and relaunch to check that the saved login is gone. Check all three server removals, offline records and capability removals.
 - Debug and Release must still show unavailable sign-in when launched with `SIMCTL_CHILD_COVE_LOCAL=https`. The sample suite skips the two HTTPS tests and the local chat test. Each runs in its own walkthrough.
 
 Remove the simulator using the iPhone guide. Confirm no test region, temporary CA files or listeners remain.

@@ -47,7 +47,7 @@ enum ProfileState {
 
 enum LoginStep {
     Challenge(Sender<String>),
-    Finished(Option<&'static str>),
+    Finished(Result<Uuid, &'static str>),
 }
 
 fn ask_for_code(steps: &Sender<LoginStep>) -> Result<String, LoginError> {
@@ -60,6 +60,8 @@ fn ask_for_code(steps: &Sender<LoginStep>) -> Result<String, LoginError> {
 
 pub(super) struct Session {
     pub(super) connection: Connection,
+    avatar: Option<Uuid>,
+    returning: Option<(Uuid, Conversations)>,
     client: std::sync::Arc<Client>,
     login: Option<Receiver<LoginStep>>,
     reply: Option<Sender<String>>,
@@ -137,26 +139,23 @@ impl Session {
             } else {
                 worker.log_in("http://127.0.0.1:9000/", credentials)
             };
-            let warning = match result {
-                Ok(_) => None,
-                Err(LoginError::Rejected { .. }) if https => {
-                    Some("Local login refused. Check your login details.")
+            let result = result.map(|person| person.id).map_err(|error| match error {
+                LoginError::Rejected { .. } if https => {
+                    "Local login refused. Check your login details."
                 }
-                Err(LoginError::Rejected { .. }) => {
-                    Some("Local login refused. Check your name and password.")
+                LoginError::Rejected { .. } => "Local login refused. Check your name and password.",
+                LoginError::MfaRequired if https => "Another code was requested. Log in again.",
+                LoginError::Request(_) if https => {
+                    "Couldn’t connect. Check the local server and its certificate."
                 }
-                Err(LoginError::MfaRequired) if https => {
-                    Some("Another code was requested. Log in again.")
-                }
-                Err(LoginError::Request(_)) if https => {
-                    Some("Couldn’t connect. Check the local server and its certificate.")
-                }
-                Err(_) => Some("Couldn’t connect to the local simulator."),
-            };
-            let _ = send.send(LoginStep::Finished(warning));
+                _ => "Couldn’t connect to the local simulator.",
+            });
+            let _ = send.send(LoginStep::Finished(result));
         });
         Self {
             client,
+            avatar: None,
+            returning: None,
             login: Some(login),
             reply: None,
             cancelled: false,
@@ -185,7 +184,7 @@ impl Session {
 
     fn poll(&mut self, chats: &mut Conversations) -> bool {
         if let Some(login) = &self.login {
-            let warning = match login.try_recv() {
+            let result = match login.try_recv() {
                 Err(TryRecvError::Empty) => return false,
                 Ok(LoginStep::Challenge(reply)) => {
                     if !self.cancelled {
@@ -193,23 +192,38 @@ impl Session {
                     }
                     return true;
                 }
-                Ok(LoginStep::Finished(warning)) => warning,
-                _ => Some("Couldn’t connect to the local simulator."),
+                Ok(LoginStep::Finished(result)) => result,
+                _ => Err("Couldn’t connect to the local simulator."),
             };
             self.login = None;
-            if warning.is_some() {
-                self.connection = Connection {
-                    closed: true,
-                    warning,
-                    ..Connection::default()
-                };
-                return true;
+            match result {
+                Ok(id) => {
+                    self.avatar = Some(id);
+                    if let Some((previous, history)) = self.returning.take()
+                        && previous == id
+                    {
+                        *chats = history;
+                    }
+                    // Logout can precede the worker starting its login.
+                    if self.cancelled {
+                        self.client.log_out();
+                    }
+                }
+                Err(warning) => {
+                    self.connection = Connection {
+                        closed: true,
+                        warning: Some(warning),
+                        ..Connection::default()
+                    };
+                    return true;
+                }
             }
         }
         let mut changed = false;
         for event in self.events.try_iter() {
             changed = true;
             match event {
+                Event::Active { .. } if self.cancelled => continue,
                 Event::Active { region } => {
                     self.connection.region = Some(region);
                     self.inbox_pending = true;
@@ -310,7 +324,7 @@ pub(super) unsafe extern "C" fn vesper_login(
     password: *const c_char,
     https: bool,
 ) -> bool {
-    if store.local.is_some() {
+    if store.local.as_ref().is_some_and(|s| !s.connection.closed) {
         return false;
     }
     // SAFETY: Swift lends both null-terminated strings until this call returns.
@@ -324,14 +338,20 @@ pub(super) unsafe extern "C" fn vesper_login(
     if names.next().is_some() {
         return false;
     }
-    store.local = Some(Session::start(
+    let mut session = Session::start(
         Credentials {
             first_name: first.into(),
             last_name: last.into(),
             password: password.to_string_lossy().into_owned(),
         },
         https,
-    ));
+    );
+    // Keep the previous snapshot out of reach until the new grant identifies its owner.
+    if let Some(previous) = store.local.take() {
+        let history = std::mem::take(&mut store.chats);
+        session.returning = previous.avatar.map(|id| (id, history));
+    }
+    store.local = Some(session);
     true
 }
 
@@ -451,6 +471,8 @@ fn test_session(events: Receiver<Event>) -> Session {
     Session {
         connection: Connection::default(),
         client: Client::new().0.into(),
+        avatar: None,
+        returning: None,
         login: None,
         reply: None,
         cancelled: false,
@@ -518,6 +540,35 @@ mod challenge_tests {
             vesper_poll(&mut store);
             assert!(!vesper_needs_code(&store));
             assert_eq!(code.try_recv(), Err(TryRecvError::Disconnected));
+        }
+    }
+}
+
+#[test]
+fn only_the_same_avatar_recovers_a_previous_conversation() {
+    let owner = Uuid::from_u128(1);
+    for id in [owner, Uuid::from_u128(2)] {
+        let mut history = Conversations::default();
+        history.open(None);
+        history.edit("private draft".into());
+        history.record(None, None, "previous".into(), 1);
+        let mut session = test_session(channel().1);
+        let (sender, login) = channel();
+        session.login = Some(login);
+        session.returning = Some((owner, history));
+        let mut chats = Conversations::default();
+        session.poll(&mut chats);
+        assert!(chats.active().is_none());
+        sender.send(LoginStep::Finished(Ok(id))).unwrap();
+        session.poll(&mut chats);
+        chats.open(None);
+        let chat = chats.active().unwrap();
+        if id == owner {
+            assert_eq!(chat.draft, "private draft");
+            assert_eq!(chat.messages[0].text, "previous");
+        } else {
+            assert!(chat.draft.is_empty());
+            assert!(chat.messages.is_empty());
         }
     }
 }

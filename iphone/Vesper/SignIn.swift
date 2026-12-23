@@ -5,17 +5,21 @@ import Observation
 
 @MainActor @Observable
 final class SignIn {
-    typealias Logout = @MainActor () async -> Void
+    enum Exit { case background, signOut }
+    typealias Logout = @MainActor (Exit) async -> Void
     typealias Login = @MainActor (Credentials) async throws -> Logout
 
     enum Phase {
         case unavailable, starting, ready, connecting, cancelling, failed(String)
         case signedIn(Logout, warning: String?)
-        case signingOut
+        case goingOffline, signingOut
     }
 
     var credentials = Credentials()
     private(set) var phase: Phase
+    private var operation: Task<Void, Never>?
+    private var active = false
+    private var savedLogin = false
     private let keychain: Keychain
     private let login: Login?
     private let cancelLogin: (@MainActor () -> Void)?
@@ -71,7 +75,7 @@ final class SignIn {
     private func connect(_ submitted: Credentials) {
         guard let login else { return }
         phase = .connecting
-        Task {
+        operation = Task {
             guard case .connecting = phase else {
                 phase = .ready
                 return
@@ -88,19 +92,49 @@ final class SignIn {
                 return
             }
             if case .cancelling = phase {
-                await logout()
+                await logout(.signOut)
                 phase = .ready
                 return
             }
             credentials = Credentials()
             do {
                 try keychain.save(submitted)
+                savedLogin = true
                 phase = .signedIn(logout, warning: nil)
             } catch {
+                savedLogin = false
                 phase = .signedIn(logout, warning: "Couldn’t save your login on this iPhone.")
             }
         }
     }
+
+    #if COVE_PROOF
+    func setActive(_ active: Bool) {
+        self.active = active
+        if active { start() }
+    }
+
+    func background() -> Task<Void, Never>? {
+        active = false
+        switch phase {
+        case .signedIn(let logout, _):
+            phase = .goingOffline
+            operation = Task {
+                await logout(.background)
+                // A quick return can arrive before the region finishes closing.
+                phase = savedLogin ? .starting : .ready
+                if active { start() }
+            }
+        case .connecting:
+            cancel()
+        case .goingOffline, .cancelling, .signingOut:
+            break
+        default:
+            return nil
+        }
+        return operation
+    }
+    #endif
 
     func signOut() {
         guard case .signedIn(let logout, _) = phase else { return }
@@ -111,8 +145,8 @@ final class SignIn {
             return
         }
         phase = .signingOut
-        Task {
-            await logout()
+        operation = Task {
+            await logout(.signOut)
             phase = .ready
         }
     }

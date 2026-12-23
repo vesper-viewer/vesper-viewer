@@ -40,6 +40,14 @@ final class VerificationTests: XCTestCase {
         capture("verification-cancelled")
 
         enter(password)
+        waitForCode()
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10))
+        app.activate()
+        assertEmptyForm()
+        capture("verification-interrupted")
+
+        enter(password)
         answer()
         let refused = app.staticTexts["Local login refused. Check your login details."]
         XCTAssertTrue(refused.waitForExistence(timeout: 75))
@@ -75,6 +83,12 @@ final class VerificationTests: XCTestCase {
         answer()
         XCTAssertTrue(app.buttons["Nearby"].waitForExistence(timeout: 75))
         capture("verified")
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10))
+        app.activate()
+        answer()
+        XCTAssertTrue(app.buttons["Nearby"].waitForExistence(timeout: 75))
+        capture("verified-return")
         app.buttons["Sign out"].tap()
         assertEmptyForm()
         app.terminate()

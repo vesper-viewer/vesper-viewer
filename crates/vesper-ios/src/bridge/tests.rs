@@ -323,10 +323,45 @@ fn friends() {
         assert!(line["timestamp"].as_u64().unwrap() > 0);
     }
     println!("Two stored IMs from {sender} with original times: {lines:?}");
+    edit(&mut ada, "private draft");
+    let reconnect = |store: &mut Store| unsafe {
+        vesper_login(store, c"Ada".as_ptr(), password.as_ptr(), false)
+    };
+    assert!(!reconnect(&mut ada));
     logout(&mut ada);
     assert_eq!(snapshot(&mut ada)["friends"], serde_json::json!([]));
     wait_for_removal(peer, 2);
     wait(&mut ben, |s| s["friends"][0]["online"] == false);
+    edit(&mut ben, "while away");
+    vesper_send(&mut ben);
+    wait(&mut ben, |s| {
+        s["active"]["messages"][5]["text"] == "User is not logged in. Message saved."
+    });
+    assert!(reconnect(&mut ada));
+    assert!(!reconnect(&mut ada));
+    wait(&mut ada, |s| s["connection"]["region"].is_string());
+    wait(&mut ben, |s| s["friends"][0]["online"] == true);
+    vesper_start_inbox(&mut ada);
+    vesper_start_inbox(&mut ada);
+    let resumed = wait(&mut ada, |s| {
+        s["active"]["messages"][2]["text"] == "while away"
+    });
+    assert_eq!(resumed["active"]["draft"], "private draft");
+    let resumed_lines = resumed["active"]["messages"].as_array().unwrap();
+    assert_eq!(&resumed_lines[..2], lines);
+    assert_eq!(resumed_lines.len(), 3);
+    assert_eq!(resumed_lines[2]["sender"]["id"], sender["id"]);
+    logout(&mut ada);
+    wait_for_removal(peer, 3);
+    wait(&mut ben, |s| s["friends"][0]["online"] == false);
+    assert_eq!(
+        snapshot(&mut ben)["active"]["messages"]
+            .as_array()
+            .unwrap()
+            .len(),
+        6
+    );
+    println!("Resumed with draft, both prior IMs and one new stored IM. No automatic send.");
     let mut fresh = login(c"Ada", &password);
     wait(&mut fresh, |s| s["friends"][0]["person"] == *sender);
     wait(&mut ben, |s| s["friends"][0]["online"] == true);

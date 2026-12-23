@@ -41,3 +41,18 @@ The Proof configuration enables simulator samples. Replies stay in memory. The s
 Build Debug and Release with the same simulator destination. For each build, launch once with `SIMCTL_CHILD_SIGN_IN_SAMPLE=ignored` and once with `SIMCTL_CHILD_COVE_SAMPLE=populated` using `xcrun simctl launch --terminate-running-process "$device" org.vesper-viewer.Vesper` after installation. Check that both launches show the unavailable welcome screen. Check version `0.1.0` and build `1` in all three app bundles.
 
 The three integration tests skip during the sample run. Run the [local chat](local-chat.md) and [verification code](verification-code.md) walkthroughs in order before removing the device. Check Debug and Release again with `SIMCTL_CHILD_COVE_LOCAL=1`. The welcome screen must still show that sign-in is unavailable. These tests never use Second Life.
+
+## Unsigned iPhone build
+
+With the Rust `aarch64-apple-ios` target available, check the device build separately. Use a disposable toolchain copy if the target is missing. Keep signing off. Do not install or run the app on a device.
+
+```sh
+xcodebuild -project iphone/Vesper.xcodeproj -scheme Vesper -configuration Release \
+  -destination 'generic/platform=iOS' -derivedDataPath target/unsigned \
+  -jobs 2 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' build
+app=target/unsigned/Build/Products/Release-iphoneos/Vesper.app
+xcrun vtool -show-build "$app/Vesper"
+xcrun lipo -archs "$app/Vesper"
+```
+
+Expect the iOS platform, arm64 and no signature. This build cannot establish device behavior or performance.
