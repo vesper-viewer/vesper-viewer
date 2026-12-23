@@ -94,6 +94,29 @@ final class CoveTests: XCTestCase {
     }
 
     @MainActor
+    func testEmotePreview() {
+        let app = XCUIApplication()
+        app.launchEnvironment["COVE_SAMPLE"] = "roster"
+        app.launch()
+        let friend = app.buttons["friend-101"]
+        XCTAssertTrue(friend.waitForExistence(timeout: 10))
+        friend.tap()
+        let composer = app.descendants(matching: .any)["composer"]
+        composer.tap()
+        for text in ["/meeting", "try /me later", "/me", "/me waves hello"] {
+            composer.typeText(text)
+            app.buttons["Send"].tap()
+        }
+        capture("emote-bubbles")
+        for text in ["/meeting", "try /me later", "/me", "waves hello"] {
+            XCTAssertTrue(app.staticTexts["You, " + text].exists)
+        }
+        app.buttons["Back to chats"].tap()
+        capture("emote-preview")
+        XCTAssertTrue(app.buttons["recent-101"].label.contains("You · waves hello"))
+    }
+
+    @MainActor
     func testFirstIM() {
         let app = XCUIApplication()
         app.launchEnvironment["COVE_SAMPLE"] = "roster"
