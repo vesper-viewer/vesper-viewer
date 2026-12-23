@@ -8,6 +8,14 @@ Run `scripts/test-local-chat`. Both clients call the same bridge as the iPhone i
 
 A region can remove an avatar without confirming sign-out to the client. In that case the app must warn that confirmation was missing. A region acknowledgement never proves delivery to a person.
 
+## Friends and offline IMs on Linux
+
+After the ordinary check removes its region, run `scripts/test-local-chat --friends`. The pinned engine supplies a disposable friends database and an in-memory store for OpenSimulator’s offline message module. This does not check durable storage on a grid.
+
+- Ben sees Ada offline and sends two identical IMs. Check both storage notices. When Ada signs in, Ben’s draft must survive the presence change.
+- Match the roster ID to the IM sender. Check two unread messages with distinct IDs, the same text and nonzero Unix timestamps. After a sign-out and reconnect, check that only a new live message arrives. Expect retrieval counts of 2 then 0 for Ada and all three sessions removed.
+- The regular bridge tests also check equal labels with separate IDs, display and account names, an unavailable list versus an empty one, zero as an unknown timestamp, sender kinds and unconfirmed retrieval. An unconfirmed request does not prove the inbox is empty.
+
 ## One iPhone simulator and one terminal client
 
 Use the single booted device and output directory from [Walk through Cove](iphone.md). Keep Simulator.app closed. The Mac Compose override publishes TCP and UDP only at 127.0.0.1 on port 9000. Leave that port free. Use a fresh build directory for this checkout.
@@ -20,11 +28,11 @@ scripts/test-local-chat --iphone "$device" "$out"
 xcrun xcresulttool export attachments --path "$out/LocalChat.xcresult" --output-path "$out/local"
 ```
 
-The script runs the pinned engine’s terminal client as Ben. The UI test launches Proof with `COVE_LOCAL=1`, logs in as Ada and sends one Nearby message and one IM. Ben must see exactly those two messages from the same avatar and reply to each. Verify the test ran without skips and open each capture.
+The script runs the pinned engine’s terminal client as Ben. Ben sends two identical IMs before Ada signs in. The UI test launches Proof with `COVE_LOCAL=1`, logs in as Ada and sends one Nearby message and one IM. Ben must see exactly those two messages from the same avatar and reply to each. Verify the test ran without skips and open each capture.
 
-- Check the local login label and Ada’s first sign-in and sign-out. On the second attempt, `COVE_HOLD_LOGIN=1` holds the successful result until the test taps **Cancel** and **Finish local login**. Check that chat stays hidden in **local-cancelling** and **local-cancelled**. The fields must stay empty after relaunch in **local-cancel-relaunched**. The test signs right back in as Ada without a retry delay. Check the region log for three removals of Ada and one of Ben.
-- Check the unavailable Friends row and the Welcome Area label. Check Ben’s speaker name and Ada’s region acknowledgement.
+- Check the local login label. On first sign-in, Ben appears online and two unread messages appear. Tap Ben in Friends. Check both stored messages in **local-stored**, return to Chats and check that the unread count falls to zero. Sign out. On the second attempt, `COVE_HOLD_LOGIN=1` holds the successful result until the test taps **Cancel** and **Finish local login**. Check that chat stays hidden in **local-cancelling** and **local-cancelled**. The fields must stay empty after relaunch in **local-cancel-relaunched**. The test signs right back in as Ada without a retry delay. Check the region log for three removals of Ada and one of Ben.
+- Check that the same friend is online and there are no recent IMs on reconnect. The fixture should report retrievals of 2, 0 and 0 for Ada. Check the Welcome Area label. Check Ben’s speaker name and Ada’s region acknowledgement.
 - Tap Ben’s name. Check **View Profile** and **Send IM**. The profile must show Ben’s name and the creation date from the region. Check the draft in **local-profile-dismissed** after closing the sheet.
-- Check that **Send IM** opens an empty thread without sending in **local-im-empty**. Leave an IM draft, return to Nearby and reopen the IM from Ben’s name. Check both drafts, Ben’s reply, the recent IM and the empty login form in **local-signed-out** and **local-relaunched**.
+- Check that **Send IM** opens an empty thread without sending in **local-im-empty**. Leave an IM draft, return to Nearby and reopen the IM from Ben’s name. Open Ben again from Friends and check the same IM draft. Check Ben’s reply and the recent IM. Ben signs out after replying. Check his offline indicator and zero online friends in **local-recent**. Check the empty login form in **local-signed-out** and **local-relaunched**.
 
 Follow the iPhone guide to remove the device. Do not use a real account.

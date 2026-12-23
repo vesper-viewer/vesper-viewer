@@ -102,6 +102,8 @@ def iphone(device, directory, binary, password, ada):
                     received.append((place, avatar, text))
                     answer = "Hello Ada" if place == "nearby" else f"/im {avatar} Got your IM"
                     print(answer, file=peer.stdin, flush=True)
+                    if place == "IM":
+                        print("/quit", file=peer.stdin, flush=True)
 
         reader = threading.Thread(target=reply, daemon=True)
         reader.start()
