@@ -77,6 +77,34 @@ pub struct Conversations {
 impl Conversations {
     pub fn replace_friends(&mut self, friends: Vec<Friend>) {
         self.friends = friends;
+        for chat in &mut self.conversations {
+            if let Some(peer) = &mut chat.peer
+                && let Some(friend) = self.friends.iter().find(|f| f.person.id == peer.id)
+            {
+                peer.name.clone_from(&friend.person.name);
+            }
+        }
+    }
+
+    /// Presence and name changes belong to one avatar, even when labels match.
+    pub fn update_friend(&mut self, friend: Friend) {
+        if let Some(peer) = self
+            .conversations
+            .iter_mut()
+            .filter_map(|c| c.peer.as_mut())
+            .find(|p| p.id == friend.person.id)
+        {
+            peer.name.clone_from(&friend.person.name);
+        }
+        if let Some(entry) = self
+            .friends
+            .iter_mut()
+            .find(|f| f.person.id == friend.person.id)
+        {
+            *entry = friend;
+        } else {
+            self.friends.push(friend);
+        }
     }
 
     /// A missing peer means Nearby. A missing sender means the message is mine.
@@ -177,6 +205,7 @@ impl Conversations {
     }
 
     pub fn disconnected(&mut self) {
+        self.friends.clear();
         for conversation in &mut self.conversations {
             conversation.typing.clear();
         }
@@ -236,7 +265,12 @@ impl Conversations {
         }
     }
 
-    fn find_or_create(&mut self, peer: Option<Person>) -> usize {
+    fn find_or_create(&mut self, mut peer: Option<Person>) -> usize {
+        if let Some(person) = &mut peer
+            && let Some(friend) = self.friends.iter().find(|f| f.person.id == person.id)
+        {
+            person.name.clone_from(&friend.person.name);
+        }
         let id = peer.as_ref().map(|person| &person.id);
         if let Some(index) = self
             .conversations

@@ -25,6 +25,13 @@ fn wait(store: &mut Store, check: impl Fn(&Value) -> bool) -> Value {
 }
 
 fn login(name: &CStr, password: &CStr) -> Store {
+    let mut store = begin_login(name, password);
+    wait(&mut store, |s| s["connection"]["region"] == "Welcome Area");
+    vesper_start_inbox(&mut store);
+    store
+}
+
+fn begin_login(name: &CStr, password: &CStr) -> Store {
     let mut store = Store::default();
     assert!(unsafe { vesper_login(&mut store, name.as_ptr(), password.as_ptr(), false) });
     store
@@ -113,9 +120,7 @@ fn local_chat() {
     std::io::stdin().read_line(&mut input).unwrap();
     let password = CString::new(input.trim()).unwrap();
     let mut a = login(c"Ada Resident", &password);
-    wait(&mut a, |s| s["connection"]["region"] == "Welcome Area");
     let mut b = login(c"Ben", &password);
-    wait(&mut b, |s| s["connection"]["region"] == "Welcome Area");
     vesper_nearby(&mut a);
     vesper_nearby(&mut b);
     let ada = exchange(&mut a, &mut b, "Ada nearby 🌊");
@@ -186,7 +191,7 @@ fn local_chat() {
     drop(a);
     wait_for_removal(&ada, 1);
     let mut fresh = login(c"Ada", &password);
-    let ready = wait(&mut fresh, |s| s["connection"]["region"] == "Welcome Area");
+    let ready = snapshot(&mut fresh);
     assert!(ready["active"].is_null());
     assert_eq!(ready["recent"], serde_json::json!([]));
     vesper_nearby(&mut fresh);
@@ -197,7 +202,7 @@ fn local_chat() {
     logout(&mut fresh);
     wait_for_removal(&ada, 2);
     println!("Fresh sign-in had no prior messages, draft or profile. Both sessions removed.");
-    let mut refused = login(c"Ada", c"wrong");
+    let mut refused = begin_login(c"Ada", c"wrong");
     let state = wait(&mut refused, |s| s["connection"]["closed"] == true);
     assert!(
         state["connection"]["warning"]
@@ -255,4 +260,89 @@ fn switch_same_name_profiles(store: &mut Store, real_line: u64, ben: &Value) {
     assert!(dismissed["connection"]["profile"].is_null());
     assert_eq!(dismissed["active"]["draft"], "nearby draft");
     assert_eq!(dismissed["recent"], serde_json::json!([]));
+}
+
+#[test]
+#[ignore = "scripts/test-local-chat --friends supplies a region with offline storage"]
+fn friends() {
+    let mut input = String::new();
+    std::io::stdin().read_line(&mut input).unwrap();
+    let password = CString::new(input.trim()).unwrap();
+    let mut ben = login(c"Ben", &password);
+    let roster = wait(&mut ben, |s| {
+        s["friends"][0]["person"]["name"] == "Ada Resident"
+    });
+    assert_eq!(roster["friends"].as_array().unwrap().len(), 1);
+    assert_eq!(roster["friends"][0]["online"], false);
+    let peer = &roster["friends"][0]["person"];
+    im(&mut ben, peer);
+    for n in 0..2 {
+        edit(&mut ben, "stored 🌊");
+        vesper_send(&mut ben);
+        wait(&mut ben, |s| {
+            s["active"]["messages"][2 * n + 1]["text"] == "User is not logged in. Message saved."
+        });
+    }
+    edit(&mut ben, "keep this");
+    // A late login can reach the region while Cove is still deciding whether to accept it.
+    let mut cancelled = begin_login(c"Ada", &password);
+    wait(&mut cancelled, |s| s["connection"]["region"].is_string());
+    wait(&mut ben, |s| s["friends"][0]["online"] == true);
+    vesper_logout(&mut cancelled);
+    vesper_start_inbox(&mut cancelled); // A stale view task must also have no effect.
+    wait(&mut cancelled, |s| s["connection"]["closed"] == true);
+    wait_for_removal(peer, 1);
+    wait(&mut ben, |s| s["friends"][0]["online"] == false);
+    let requests = std::fs::read_to_string("/tmp/inbox.log").unwrap();
+    assert!(
+        !requests.contains(peer["id"].as_str().unwrap()),
+        "{requests}"
+    );
+    drop(cancelled);
+
+    let mut ada = login(c"Ada", &password);
+    let state = wait(&mut ben, |s| s["friends"][0]["online"] == true);
+    assert_eq!(state["friends"][0]["person"], *peer);
+    assert_eq!(state["active"]["draft"], "keep this");
+    let received = wait(&mut ada, |s| {
+        s["friends"][0]["online"] == true
+            && s["friends"][0]["person"]["name"] == "Ben Resident"
+            && s["recent"][0]["unread"] == 2
+    });
+    let sender = &received["friends"][0]["person"];
+    assert_eq!(received["recent"][0]["peer"], *sender);
+    im(&mut ada, sender);
+    let opened = snapshot(&mut ada);
+    let lines = opened["active"]["messages"].as_array().unwrap();
+    assert_eq!(lines.len(), 2);
+    assert_ne!(lines[0]["id"], lines[1]["id"]);
+    for line in lines {
+        assert_eq!(line["sender"]["id"], sender["id"]);
+        assert_eq!(line["source"], "avatar");
+        assert_eq!(line["text"], "stored 🌊");
+        assert!(line["timestamp"].as_u64().unwrap() > 0);
+    }
+    println!("Two stored IMs from {sender} with original times: {lines:?}");
+    logout(&mut ada);
+    assert_eq!(snapshot(&mut ada)["friends"], serde_json::json!([]));
+    wait_for_removal(peer, 2);
+    wait(&mut ben, |s| s["friends"][0]["online"] == false);
+    let mut fresh = login(c"Ada", &password);
+    wait(&mut fresh, |s| s["friends"][0]["person"] == *sender);
+    wait(&mut ben, |s| s["friends"][0]["online"] == true);
+    edit(&mut ben, "live");
+    vesper_send(&mut ben);
+    let current = wait(&mut fresh, |s| s["recent"][0]["last"]["text"] == "live");
+    assert_eq!(current["recent"][0]["unread"], 1);
+    im(&mut fresh, sender);
+    logout(&mut fresh);
+    assert_eq!(
+        snapshot(&mut fresh)["active"]["messages"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    logout(&mut ben);
+    println!("Presence changed offline, online, offline, online. No replay on reconnect.");
 }

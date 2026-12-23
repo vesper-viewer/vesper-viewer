@@ -54,6 +54,8 @@ struct Conversation: Decodable {
 }
 
 struct Connection: Decodable {
+    let friendsAvailable: Bool
+    let offlineUnconfirmed: Bool
     let region: String?
     let closed: Bool
     let warning: String?
@@ -148,6 +150,11 @@ final class Chats {
     func cancelLogin() {
         vesper_logout(store)
         needsCode = false
+    }
+
+    func startInbox() {
+        vesper_start_inbox(store)
+        refresh()
     }
 
     func poll() async {

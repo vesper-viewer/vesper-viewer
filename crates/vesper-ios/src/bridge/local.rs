@@ -6,14 +6,17 @@ use std::{
     sync::mpsc::{Receiver, Sender, TryRecvError, channel},
     time::{SystemTime, UNIX_EPOCH},
 };
-use vesper_core::{Conversation, Conversations, Pending, Person, Source};
+use vesper_core::{Conversation, Conversations, Friend, Pending, Person, Source};
 use vesper_engine::{
     Client, CloseReason, Conversation as Target, Credentials, Event, LoginError, SendId, Speaker,
     SpeakerKind, Uuid,
 };
 
 #[derive(Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct Connection {
+    friends_available: bool,
+    offline_unconfirmed: bool,
     region: Option<String>,
     closed: bool,
     warning: Option<&'static str>,
@@ -61,6 +64,7 @@ pub(super) struct Session {
     login: Option<Receiver<LoginStep>>,
     reply: Option<Sender<String>>,
     cancelled: bool,
+    inbox_pending: bool,
     events: Receiver<Event>,
     pending: HashMap<SendId, Pending>,
     typing: Option<Target>,
@@ -88,6 +92,28 @@ fn people(to: Target, speaker: Speaker) -> (Option<Person>, Person) {
             name: speaker.name,
         },
     )
+}
+
+fn friend(entry: vesper_engine::Friend) -> Friend {
+    let id = entry.id.to_string();
+    let name = entry
+        .display_name
+        .or(entry.account_name)
+        .unwrap_or_else(|| id.clone());
+    Friend {
+        person: Person { id, name },
+        online: entry.online,
+    }
+}
+
+fn receive(chats: &mut Conversations, to: Target, from: Speaker, text: String, timestamp: i64) {
+    let source = match from.kind {
+        SpeakerKind::Avatar => Source::Avatar,
+        SpeakerKind::Object => Source::Object,
+        SpeakerKind::System => Source::System,
+    };
+    let (peer, sender) = people(to, from);
+    chats.receive(peer, sender, text, timestamp, source);
 }
 
 fn now() -> i64 {
@@ -134,6 +160,7 @@ impl Session {
             login: Some(login),
             reply: None,
             cancelled: false,
+            inbox_pending: false,
             events,
             connection: Connection::default(),
             pending: HashMap::new(),
@@ -172,10 +199,9 @@ impl Session {
             self.login = None;
             if warning.is_some() {
                 self.connection = Connection {
-                    profile: None,
-                    region: None,
                     closed: true,
                     warning,
+                    ..Connection::default()
                 };
                 return true;
             }
@@ -184,19 +210,38 @@ impl Session {
         for event in self.events.try_iter() {
             changed = true;
             match event {
-                Event::Active { region } => self.connection.region = Some(region),
+                Event::Active { region } => {
+                    self.connection.region = Some(region);
+                    self.inbox_pending = true;
+                }
+                Event::Friends(entries) => {
+                    self.connection.friends_available = entries.is_some();
+                    chats.replace_friends(
+                        entries
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(friend)
+                            .collect(),
+                    );
+                }
+                Event::FriendChanged(entry) => {
+                    self.connection.friends_available = true;
+                    chats.update_friend(friend(entry));
+                }
+                Event::OfflineRequestUnconfirmed => self.connection.offline_unconfirmed = true,
+                Event::OfflineMessage {
+                    from,
+                    text,
+                    timestamp,
+                } => {
+                    receive(chats, Target::Im(from.id), from, text, i64::from(timestamp));
+                }
                 Event::Message {
                     conversation,
                     from,
                     text,
                 } => {
-                    let source = match from.kind {
-                        SpeakerKind::Avatar => Source::Avatar,
-                        SpeakerKind::Object => Source::Object,
-                        SpeakerKind::System => Source::System,
-                    };
-                    let (peer, sender) = people(conversation, from);
-                    chats.receive(peer, sender, text, now(), source);
+                    receive(chats, conversation, from, text, now());
                 }
                 Event::Typing {
                     conversation,
@@ -230,6 +275,7 @@ impl Session {
                     }
                 }
                 Event::Closed(reason) => {
+                    self.inbox_pending = false;
                     chats.disconnected();
                     self.typing = None;
                     let warning = match reason {
@@ -244,10 +290,10 @@ impl Session {
                         }
                     };
                     self.connection = Connection {
-                        profile: None,
-                        region: None,
                         closed: true,
                         warning,
+                        offline_unconfirmed: self.connection.offline_unconfirmed,
+                        ..Connection::default()
                     };
                 }
             }
@@ -315,6 +361,19 @@ pub(super) unsafe extern "C" fn vesper_verify(store: &mut Store, code: *const c_
                 .send(String::from_utf8_lossy(bytes).into_owned())
                 .is_ok()
         })
+}
+
+// Retrieval can remove stored IMs. Region entry alone does not mean Cove accepted the login.
+#[expect(unsafe_code)]
+#[unsafe(no_mangle)]
+pub(super) extern "C" fn vesper_start_inbox(store: &mut Store) {
+    if let Some(session) = &mut store.local
+        && !session.cancelled
+        && std::mem::take(&mut session.inbox_pending)
+    {
+        session.connection.offline_unconfirmed = session.client.start_inbox().is_err();
+        session.poll(&mut store.chats);
+    }
 }
 
 #[expect(unsafe_code)]
@@ -395,6 +454,7 @@ fn test_session(events: Receiver<Event>) -> Session {
         login: None,
         reply: None,
         cancelled: false,
+        inbox_pending: false,
         events,
         pending: HashMap::new(),
         typing: None,
@@ -484,5 +544,139 @@ fn logout_snapshot_warns_when_the_region_did_not_confirm() {
         assert_eq!(state["closed"], true);
         assert!(state["region"].is_null());
         assert_eq!(state["warning"], serde_json::json!(warning));
+    }
+}
+
+#[cfg(test)]
+mod inbox_tests {
+    use super::*;
+
+    fn entry(
+        id: Uuid,
+        display: Option<&str>,
+        account: Option<&str>,
+        online: bool,
+    ) -> vesper_engine::Friend {
+        vesper_engine::Friend {
+            id,
+            display_name: display.map(String::from),
+            account_name: account.map(String::from),
+            online,
+        }
+    }
+
+    #[test]
+    fn roster_distinguishes_missing_empty_and_matching_labels_by_id() {
+        let (sender, events) = channel();
+        let mut session = test_session(events);
+        let mut chats = Conversations::default();
+        let a = Uuid::from_u128(1);
+        let b = Uuid::from_u128(2);
+        let alex = entry(a, Some("Alex"), Some("Alpha Resident"), false);
+        sender
+            .send(Event::Friends(Some(vec![alex.clone()])))
+            .unwrap();
+        sender.send(Event::Friends(None)).unwrap();
+        session.poll(&mut chats);
+        assert!(!session.connection.friends_available);
+        assert!(chats.snapshot().friends.is_empty());
+        sender.send(Event::Friends(Some(vec![]))).unwrap();
+        session.poll(&mut chats);
+        assert!(session.connection.friends_available);
+        assert!(chats.snapshot().friends.is_empty());
+
+        sender.send(Event::FriendChanged(alex)).unwrap();
+        sender
+            .send(Event::FriendChanged(entry(b, None, None, false)))
+            .unwrap();
+        session.poll(&mut chats);
+        let first = chats.snapshot().friends[0].person.clone();
+        let second = chats.snapshot().friends[1].person.clone();
+        assert_eq!(first.name, "Alex");
+        assert_eq!(second.name, b.to_string());
+        chats.open(Some(first.clone()));
+        chats.edit("first".into());
+        chats.open(Some(second.clone()));
+        chats.edit("second".into());
+        sender
+            .send(Event::FriendChanged(entry(b, None, Some("Alex"), true)))
+            .unwrap();
+        session.poll(&mut chats);
+        let snapshot = chats.snapshot();
+        assert_eq!(snapshot.friends.len(), 2);
+        assert!(!snapshot.friends[0].online);
+        assert!(snapshot.friends[1].online);
+        assert_eq!(snapshot.friends[1].person.name, first.name);
+        assert_eq!(
+            chats.active().unwrap().peer.as_ref(),
+            Some(&snapshot.friends[1].person)
+        );
+        assert_eq!(chats.active().unwrap().draft, "second");
+        chats.open(Some(first));
+        assert_eq!(chats.active().unwrap().draft, "first");
+        assert!(chats.snapshot().recent.is_empty());
+        sender.send(Event::Closed(CloseReason::LoggedOut)).unwrap();
+        session.poll(&mut chats);
+        assert!(!session.connection.friends_available);
+        assert!(chats.snapshot().friends.is_empty());
+    }
+
+    #[test]
+    fn stored_messages_preserve_ids_kinds_times_and_repeats_despite_uncertainty() {
+        let (sender, events) = channel();
+        let mut session = test_session(events);
+        let mut chats = Conversations::default();
+        let a = Uuid::from_u128(1);
+        let b = Uuid::from_u128(2);
+        sender.send(Event::OfflineRequestUnconfirmed).unwrap();
+        for (id, kind, timestamp) in [
+            (a, SpeakerKind::Avatar, 123),
+            (a, SpeakerKind::Avatar, 123),
+            (b, SpeakerKind::Object, 0),
+            (b, SpeakerKind::System, 456),
+        ] {
+            sender
+                .send(Event::OfflineMessage {
+                    from: Speaker {
+                        id,
+                        name: "Alex".into(),
+                        kind,
+                    },
+                    text: "again".into(),
+                    timestamp,
+                })
+                .unwrap();
+        }
+        sender
+            .send(Event::Friends(Some(vec![entry(a, Some("A"), None, true)])))
+            .unwrap();
+        session.poll(&mut chats);
+        assert!(session.connection.offline_unconfirmed);
+        let recent = chats.snapshot().recent;
+        assert_eq!(recent.len(), 2);
+        assert_eq!(recent[0].peer.id, b.to_string());
+        assert_eq!(recent[1].peer.id, a.to_string());
+        assert_eq!(recent[1].peer.name, "A");
+        assert!(recent.iter().all(|r| r.unread == 2));
+        let avatar = recent[1].peer.clone();
+        chats.open(Some(recent[0].peer.clone()));
+        let messages = &chats.active().unwrap().messages;
+        assert_eq!(
+            (messages[0].source, messages[0].timestamp),
+            (Source::Object, 0)
+        );
+        assert_eq!(
+            (messages[1].source, messages[1].timestamp),
+            (Source::System, 456)
+        );
+        chats.open(Some(avatar));
+        let messages = &chats.active().unwrap().messages;
+        assert_eq!(messages.len(), 2);
+        assert!(messages[0].id < messages[1].id);
+        assert!(
+            messages
+                .iter()
+                .all(|m| m.source == Source::Avatar && m.timestamp == 123 && m.text == "again")
+        );
     }
 }

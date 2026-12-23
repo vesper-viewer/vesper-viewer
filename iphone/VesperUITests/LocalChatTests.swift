@@ -16,23 +16,37 @@ final class LocalChatTests: XCTestCase {
             throw XCTSkip("Requires the local OpenSimulator walkthrough.")
         }
         app.launchEnvironment["COVE_LOCAL"] = "1"
+        app.launchEnvironment["COVE_HOLD_LOGIN"] = "1"
         app.launch()
         assertEmptyForm()
         capture("local-login")
-        enter(password)
-        XCTAssertTrue(nearby.waitForExistence(timeout: 75))
-        capture("local-first-login")
-        signOut()
-        app.launchEnvironment["COVE_HOLD_LOGIN"] = "1"
-        relaunch()
         cancelAcceptedLogin(password)
         app.launchEnvironment["COVE_HOLD_LOGIN"] = nil
         relaunch()
         capture("local-cancel-relaunched")
-
         enter(password)
         XCTAssertTrue(nearby.waitForExistence(timeout: 75))
-        XCTAssertTrue(app.staticTexts["Friends unavailable in the local simulator"].exists)
+        let friend = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH 'friend-' AND label == 'Ben Resident' AND value == 'Online'"
+        )).firstMatch
+        XCTAssertTrue(friend.waitForExistence(timeout: 30))
+        let ben = String(friend.identifier.dropFirst("friend-".count))
+        XCTAssertTrue(app.staticTexts["2 unread"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.buttons["recent-" + ben].exists)
+        capture("local-first-login")
+        friend.tap()
+        XCTAssertTrue(app.staticTexts["stored 🌊"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == %@", "stored 🌊")).count, 2)
+        capture("local-stored")
+        app.buttons["Back to chats"].tap()
+        XCTAssertTrue(app.staticTexts["0 unread"].waitForExistence(timeout: 5))
+        signOut()
+        relaunch()
+        enter(password)
+        XCTAssertTrue(nearby.waitForExistence(timeout: 75))
+        XCTAssertTrue(friend.waitForExistence(timeout: 30))
+        XCTAssertEqual(friend.identifier, "friend-" + ben)
+        XCTAssertTrue(app.staticTexts["No instant messages yet"].exists)
         capture("local-chats")
         nearby.tap()
         XCTAssertTrue(app.staticTexts["Welcome Area"].waitForExistence(timeout: 5))
@@ -68,8 +82,13 @@ final class LocalChatTests: XCTestCase {
         nearby.tap()
         XCTAssertTrue(speaker.waitForExistence(timeout: 5))
         XCTAssertEqual(composer.value as? String, "Nearby draft")
+        XCTAssertEqual(speaker.identifier, "speaker-" + ben)
         speaker.tap()
         app.buttons["Send IM"].tap()
+        XCTAssertTrue(app.staticTexts["No messages yet"].waitForExistence(timeout: 5))
+        XCTAssertEqual(composer.value as? String, "Private reply")
+        app.buttons["Chats"].tap()
+        friend.tap()
         XCTAssertTrue(app.staticTexts["No messages yet"].waitForExistence(timeout: 5))
         XCTAssertEqual(composer.value as? String, "Private reply")
         capture("local-im-draft")
@@ -77,7 +96,13 @@ final class LocalChatTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Got your IM"].waitForExistence(timeout: 45))
         capture("local-im")
         app.buttons["Chats"].tap()
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'recent-'")).firstMatch.exists)
+        XCTAssertTrue(app.buttons["recent-" + ben].exists)
+        XCTAssertTrue(app.staticTexts["0 unread"].exists)
+        let offline = app.buttons.matching(NSPredicate(
+            format: "identifier == %@ AND value == 'Offline'", "friend-" + ben
+        )).firstMatch
+        XCTAssertTrue(offline.waitForExistence(timeout: 30))
+        XCTAssertTrue(app.staticTexts["0 online"].exists)
         capture("local-recent")
         signOut()
         capture("local-signed-out")

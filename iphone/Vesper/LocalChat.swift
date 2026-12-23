@@ -80,6 +80,8 @@ struct LocalChat: View {
                     }
                     ChatHome(chats: chats, region: chats.snapshot?.connection?.region, send: chats.send)
                         .task {
+                            guard !Task.isCancelled else { return }
+                            chats.startInbox()
                             while !Task.isCancelled && chats.snapshot?.connection?.closed == false {
                                 await chats.poll()
                             }
