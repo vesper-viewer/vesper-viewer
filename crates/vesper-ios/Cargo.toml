@@ -11,11 +11,13 @@ publish.workspace = true
 crate-type = ["staticlib"]
 
 [features]
-preview = ["dep:vesper-engine"]
+ios-login-proof = ["vesper-engine/ios-login-proof"]
+ios-login = ["vesper-engine/ios-login"]
+preview = ["vesper-engine/ios-login-fixture"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-vesper-engine = { git = "https://github.com/vesper-viewer/vesper-engine", rev = "0018e2dd104f549cf77c642cc944d6b22b8e12c4", optional = true }
+vesper-engine = { git = "https://github.com/vesper-viewer/vesper-engine", rev = "b22c17b3f68c35a747ad433ed3ac5a0b259a5547", optional = true }
 serde_json = "1"
 vesper-core = { path = "../vesper-core" }
 

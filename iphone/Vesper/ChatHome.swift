@@ -84,9 +84,10 @@ private struct ChatsList: View {
                                 Button { open(friend.person) } label: {
                                     VStack(spacing: 6) {
                                         Avatar(person: friend.person, online: friend.online, size: 47)
-                                        Text(friend.person.shortName).font(.footnote).lineLimit(1)
+                                        Text(friend.person.name).font(.footnote).fixedSize()
                                     }
-                                    .containerRelativeFrame(.horizontal, count: 5, spacing: 0)
+                                    .frame(minWidth: 60)
+                                    .padding(.horizontal, 7)
                                 }
                                 .accessibilityLabel(friend.person.name)
                                 .accessibilityValue(friend.online ? "Online" : "Offline")

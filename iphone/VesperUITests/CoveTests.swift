@@ -22,6 +22,19 @@ final class CoveTests: XCTestCase {
         let composer = app.descendants(matching: .any)["composer"]
         let send = app.buttons["Send"]
         XCTAssertTrue(app.staticTexts["2 unread"].waitForExistence(timeout: 10))
+        func checkFriends(_ ids: [Int], online: Int, theo: String) {
+            XCTAssertTrue(app.staticTexts["\(online) online"].exists)
+            let row = ids.map { app.buttons["friend-\($0)"] }
+            for (left, right) in zip(row, row.dropFirst()) {
+                XCTAssertLessThan(left.frame.midX, right.frame.midX)
+            }
+            XCTAssertEqual(app.buttons["friend-101"].label, theo)
+            XCTAssertEqual(app.buttons["friend-103"].label, "Éva North")
+            XCTAssertEqual(app.buttons["friend-100"].label, "Mira Vale")
+            XCTAssertEqual(app.buttons["friend-102"].label, "Mira Vale")
+            XCTAssertLessThan(app.buttons["recent-100"].frame.midY, app.buttons["recent-101"].frame.midY)
+        }
+        checkFriends([103, 100, 102, 104, 101], online: 3, theo: "Unknown")
         capture("chats")
         app.buttons["recent-100"].tap()
         XCTAssertTrue(app.staticTexts["Meet us at the pier?"].exists)
@@ -43,7 +56,12 @@ final class CoveTests: XCTestCase {
         capture("nearby-reply")
         chats.tap()
         XCTAssertTrue(app.staticTexts["0 unread"].waitForExistence(timeout: 3))
+        checkFriends([103, 100, 102, 101, 104], online: 4, theo: "Theo Lake")
         capture("read")
+        app.buttons["friend-102"].tap()
+        XCTAssertTrue(app.staticTexts["You, See you there!"].exists)
+        XCTAssertFalse(send.isEnabled)
+        app.buttons["Back to chats"].tap()
         app.buttons["friend-100"].tap()
         XCTAssertTrue(send.isEnabled)
         send.tap()
@@ -51,6 +69,7 @@ final class CoveTests: XCTestCase {
         capture("im-reply")
         app.buttons["Back to chats"].tap()
         XCTAssertTrue(app.buttons["recent-100"].label.contains("Save my seat"))
+        checkFriends([103, 100, 102, 104, 101], online: 3, theo: "Theo Lake")
         capture("recent-reply")
     }
 

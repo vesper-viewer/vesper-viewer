@@ -16,6 +16,14 @@ struct Person: Decodable, Identifiable {
 struct Friend: Decodable {
     let person: Person
     let online: Bool
+    let resolved: Bool
+
+    static func precedes(_ lhs: Friend, _ rhs: Friend) -> Bool {
+        if lhs.online != rhs.online { return lhs.online }
+        if lhs.resolved != rhs.resolved { return lhs.resolved }
+        let order = lhs.person.name.localizedCaseInsensitiveCompare(rhs.person.name)
+        return order == .orderedSame ? lhs.person.id < rhs.person.id : order == .orderedAscending
+    }
 }
 
 struct Message: Decodable, Identifiable {
@@ -58,6 +66,7 @@ struct Connection: Decodable {
     let offlineUnconfirmed: Bool
     let region: String?
     let closed: Bool
+    let canReconnect: Bool
     let warning: String?
     let profile: Profile?
 }
@@ -72,7 +81,7 @@ struct Profile: Decodable {
 
 struct Snapshot: Decodable {
     let connection: Connection?
-    let friends: [Friend]
+    var friends: [Friend]
     let recent: [Recent]
     var active: Conversation?
 }
@@ -93,9 +102,11 @@ final class Chats {
     private func refresh() {
         let json = String(cString: vesper_snapshot(store))
         do {
-            snapshot = try JSONDecoder().decode(Snapshot.self, from: Data(json.utf8))
+            var next = try JSONDecoder().decode(Snapshot.self, from: Data(json.utf8))
+            next.friends.sort(by: Friend.precedes)
+            snapshot = next
         } catch {
-            Logger().error("Invalid chat snapshot: \(error)")
+            Logger().error("Invalid chat snapshot")
             snapshot = nil
         }
     }
@@ -123,24 +134,55 @@ final class Chats {
         snapshot?.active?.error = nil
     }
 
-    #if COVE_PROOF
+    #if COVE_PROOF || COVE_DEVICE
     private(set) var needsCode = false
+    var remember = true
+    @ObservationIgnored private var attempt: LoginAttempt?
 
-    func connect(_ credentials: Credentials, https: Bool) async throws {
-        guard !credentials.username.utf8.contains(0), !credentials.password.utf8.contains(0),
-              vesper_login(store, credentials.username, credentials.password, https) else {
-            throw LocalFailure("Enter a local username and password.")
+    func connect(_ credentials: Credentials, service: LoginService) async throws {
+        guard !credentials.username.utf8.contains(0), !credentials.password.utf8.contains(0) else {
+            throw LoginFailure("Enter a username or first and last name, and a password.")
         }
+        let attempt = try service.begin(store, credentials)
+        self.attempt = attempt
+        remember = attempt.remember
         refresh()
         while let connection = snapshot?.connection {
             if connection.closed {
-                throw LocalFailure(connection.warning ?? "The local session ended.")
+                throw LoginFailure(connection.warning ?? "The session ended.")
             }
             if connection.region != nil { return }
             await poll()
-            needsCode = vesper_needs_code(store)
+            if !needsCode && vesper_needs_code(store) {
+                if attempt.usedTrust {
+                    do {
+                        try service.keychain.invalidate(for: credentials.username)
+                    } catch {
+                        _ = await logout()
+                        throw LoginFailure("Couldn’t clear device trust. Try logging in again.")
+                    }
+                }
+                needsCode = true
+            }
         }
-        throw LocalFailure("Couldn’t read the local session.")
+        throw LoginFailure("Couldn’t read the session.")
+    }
+
+    func save(_ credentials: Credentials, in keychain: Keychain) throws {
+        guard let attempt else { throw LoginFailure("The session ended.") }
+        self.attempt = nil
+        var buffer = [UInt8](repeating: 0, count: 4097)
+        let issued = buffer.withUnsafeMutableBufferPointer {
+            vesper_take_trust(store, $0.baseAddress!, $0.count)
+        }
+        var grant: DeviceTrust?
+        if remember && issued > 0 {
+            let value = String(decoding: buffer.prefix { $0 != 0 }, as: UTF8.self)
+            grant = DeviceTrust(value: value, device: attempt.device, issued: Date(timeIntervalSince1970: Double(issued)))
+        } else if remember && attempt.usedTrust {
+            grant = try keychain.options(for: credentials.username, device: attempt.device).1
+        }
+        try keychain.save(credentials, remember: remember, trust: grant)
     }
 
     func verify(_ code: String) {
@@ -180,6 +222,9 @@ final class Chats {
         return snapshot?.connection?.warning
     }
 
+    #endif
+
+    #if COVE_PROOF
     convenience init(sample: String) {
         self.init()
         if sample == "empty" { return }

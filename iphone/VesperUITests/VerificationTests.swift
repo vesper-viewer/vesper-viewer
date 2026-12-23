@@ -7,6 +7,7 @@ final class VerificationTests: XCTestCase {
     private let app = XCUIApplication()
     private var username: XCUIElement { app.textFields["Username"] }
     private var code: XCUIElement { app.textFields["Verification code"] }
+    private var remember: XCUIElement { app.switches["Remember this device for 30 days"] }
     private var verify: XCUIElement { app.buttons["Verify"] }
 
     private func launch() throws -> String {
@@ -30,22 +31,15 @@ final class VerificationTests: XCTestCase {
         capture("certificate-refused")
     }
 
-    func testChallenge() throws {
+    func testChallenge() async throws {
         let password = try launch()
         enter(password)
         waitForCode()
+        XCTAssertEqual(remember.value as? String, "1")
         capture("verification")
         app.buttons["Cancel"].tap()
         assertEmptyForm()
         capture("verification-cancelled")
-
-        enter(password)
-        waitForCode()
-        XCUIDevice.shared.press(.home)
-        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10))
-        app.activate()
-        assertEmptyForm()
-        capture("verification-interrupted")
 
         enter(password)
         answer()
@@ -80,34 +74,88 @@ final class VerificationTests: XCTestCase {
         app.launch()
         assertEmptyForm()
         enter(password)
-        answer()
+        answer(switchApps: true)
         XCTAssertTrue(app.buttons["Nearby"].waitForExistence(timeout: 75))
+        XCTAssertTrue(app.buttons["Zoë Moon"].waitForExistence(timeout: 15))
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == 'Bea Sea'")).count, 2)
+        XCTAssertTrue(app.buttons["Unknown"].exists)
+        XCTAssertFalse(app.buttons["unused"].exists)
         capture("verified")
         app.buttons["Nearby"].tap()
         let composer = app.descendants(matching: .any)["composer"]
         composer.tap()
         composer.typeText("Keep this draft")
-        XCUIDevice.shared.press(.home)
-        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10))
-        app.activate()
+        for _ in 0..<2 {
+            switchApps()
+            XCTAssertTrue(composer.waitForExistence(timeout: 5))
+            XCTAssertEqual(composer.value as? String, "Keep this draft")
+            XCTAssertFalse(code.exists)
+        }
+        capture("verified-return")
+        app.buttons["Send"].tap()
+        XCTAssertTrue(app.staticTexts["Received by region"].waitForExistence(timeout: 10))
+        composer.tap()
+        composer.typeText("After loss")
+        try await region("pause-region")
         answer()
         XCTAssertTrue(refused.waitForExistence(timeout: 75))
         XCTAssertFalse(composer.exists)
-        XCTAssertFalse(app.buttons["Nearby"].exists)
-        capture("return-refused")
+        XCTAssertTrue(app.buttons["Sign out"].exists)
+        capture("reconnect-refused")
         let field = app.secureTextFields["Password"]
         field.tap()
         field.typeText(password + "\n")
+        waitForCode()
+        setRemember(false)
+        capture("opt-out")
         answer()
         XCTAssertTrue(composer.waitForExistence(timeout: 75))
-        XCTAssertEqual(composer.value as? String, "Keep this draft")
-        capture("verified-return")
+        XCTAssertEqual(composer.value as? String, "After loss")
+        XCTAssertTrue(app.staticTexts["You, Keep this draft"].exists)
+        capture("reconnected")
+        try await endSession()
+        waitForCode()
+        XCTAssertEqual(remember.value as? String, "0")
+        setRemember(true)
+        answer()
+        XCTAssertTrue(app.buttons["Nearby"].waitForExistence(timeout: 75))
+        try await endSession()
+        XCTAssertTrue(app.buttons["Nearby"].waitForExistence(timeout: 75))
+        XCTAssertFalse(code.exists)
+        capture("remembered")
         app.buttons["Sign out"].tap()
         assertEmptyForm()
         app.terminate()
         app.launch()
         assertEmptyForm()
         capture("verified-forgotten")
+        enter(password)
+        waitForCode()
+        XCTAssertEqual(remember.value as? String, "1")
+        app.buttons["Cancel"].tap()
+        assertEmptyForm()
+    }
+
+    private func region(_ command: String) async throws {
+        let url = URL(string: "https://127.0.0.1:9443/\(command)")!
+        let (_, response) = try await URLSession.shared.data(from: url)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+    }
+
+    private func endSession() async throws {
+        try await region("end-session")
+        let ended = app.staticTexts["The region ended your session."]
+        XCTAssertTrue(ended.waitForExistence(timeout: 15))
+        switchApps()
+        XCTAssertTrue(ended.waitForExistence(timeout: 5))
+        XCTAssertFalse(code.exists)
+        app.terminate()
+        app.launch()
+    }
+
+    private func setRemember(_ enabled: Bool) {
+        remember.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+        XCTAssertEqual(remember.value as? String, enabled ? "1" : "0")
     }
 
     private func assertEmptyForm() {
@@ -132,8 +180,20 @@ final class VerificationTests: XCTestCase {
         XCTAssertFalse(app.buttons["Sign out"].exists)
     }
 
-    private func answer() {
+    private func switchApps() {
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10))
+        app.activate()
+    }
+
+    private func answer(switchApps: Bool = false) {
         waitForCode()
+        if switchApps {
+            self.switchApps()
+            waitForCode()
+            capture("verification-returned")
+            code.tap()
+        }
         let zero = app.keyboards.keys["0"]
         XCTAssertTrue(zero.waitForExistence(timeout: 5))
         // XCTest prints the contents of typeText, including for secure fields.
@@ -142,6 +202,13 @@ final class VerificationTests: XCTestCase {
             .withOffset(CGVector(dx: center.midX, dy: center.midY))
         for _ in 0..<5 { tap.tap() }
         XCTAssertFalse(verify.isEnabled)
+        if switchApps {
+            self.switchApps()
+            XCTAssertTrue(code.waitForExistence(timeout: 5))
+            XCTAssertTrue((code.value as? String) == String(repeating: "0", count: 5))
+            code.tap()
+            XCTAssertTrue(zero.waitForExistence(timeout: 5))
+        }
         tap.tap()
         XCTAssertTrue((code.value as? String) == String(repeating: "0", count: 6))
         XCTAssertTrue(verify.isEnabled)

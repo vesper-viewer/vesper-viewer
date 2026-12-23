@@ -6,8 +6,8 @@ pub fn populate(chats: &mut Conversations, now: i64, roster_only: bool) {
     let people = [
         "Mira Vale",
         "Theo Lake",
-        "June Fox",
-        "Kit North",
+        "Mira Vale",
+        "Éva North",
         "Ali Reed",
     ]
     .into_iter()
@@ -22,8 +22,16 @@ pub fn populate(chats: &mut Conversations, now: i64, roster_only: bool) {
             .iter()
             .enumerate()
             .map(|(i, person)| Friend {
-                person: person.clone(),
-                online: i != 4,
+                person: if i == 1 && !roster_only {
+                    Person {
+                        id: person.id.clone(),
+                        name: "Unknown".into(),
+                    }
+                } else {
+                    person.clone()
+                },
+                online: i != 1 && i != 4,
+                resolved: i != 1 || roster_only,
             })
             .collect(),
     );

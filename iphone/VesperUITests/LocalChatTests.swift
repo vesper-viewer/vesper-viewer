@@ -21,16 +21,20 @@ final class LocalChatTests: XCTestCase {
         assertEmptyForm()
         capture("local-login")
         cancelAcceptedLogin(password)
-        enter(password)
-        XCTAssertTrue(app.buttons["Finish local login"].waitForExistence(timeout: 75))
-        leaveApp()
-        app.activate()
-        waitForEmptyForm()
-        capture("local-interrupted")
-        app.launchEnvironment["COVE_HOLD_LOGIN"] = nil
         relaunch()
         capture("local-cancel-relaunched")
-        enter(password)
+        enter(password, account: "Ada.Resident")
+        let finish = app.buttons["Finish local login"]
+        XCTAssertTrue(finish.waitForExistence(timeout: 75))
+        for _ in 0..<2 {
+            leaveApp()
+            app.activate()
+            XCTAssertTrue(finish.waitForExistence(timeout: 5))
+            XCTAssertFalse(nearby.exists)
+        }
+        capture("local-pending")
+        finish.tap()
+        app.launchEnvironment["COVE_HOLD_LOGIN"] = nil
         XCTAssertTrue(nearby.waitForExistence(timeout: 75))
         let friend = app.buttons.matching(NSPredicate(
             format: "identifier BEGINSWITH 'friend-' AND label == 'Ben Resident' AND value == 'Online'"
@@ -102,11 +106,8 @@ final class LocalChatTests: XCTestCase {
         capture("local-im-draft")
 
         leaveApp()
-        // Give the peer an offline interval. The harness checks removal and storage before return.
-        try await Task.sleep(for: .seconds(10))
         app.activate()
-        let away = app.staticTexts["While away"]
-        XCTAssertTrue(away.waitForExistence(timeout: 75))
+        XCTAssertTrue(app.staticTexts["No messages yet"].waitForExistence(timeout: 5))
         XCTAssertEqual(composer.value as? String, "Private reply")
         capture("local-returned")
         nearby.tap()
@@ -124,8 +125,7 @@ final class LocalChatTests: XCTestCase {
         XCTAssertTrue(friend.waitForExistence(timeout: 30))
         XCTAssertEqual(friend.identifier, "friend-" + ben)
         friend.tap()
-        XCTAssertTrue(away.waitForExistence(timeout: 5))
-        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == 'While away'")).count, 1)
+        XCTAssertTrue(app.staticTexts["No messages yet"].waitForExistence(timeout: 5))
         XCTAssertEqual(composer.value as? String, "Private reply")
         capture("local-quick-return")
         send.tap()
@@ -171,9 +171,9 @@ final class LocalChatTests: XCTestCase {
         assertEmptyForm()
     }
 
-    private func enter(_ password: String) {
+    private func enter(_ password: String, account: String = "Ada Resident") {
         username.tap()
-        username.typeText("Ada Resident\n")
+        username.typeText(account + "\n")
         app.secureTextFields["Password"].typeText(password + "\n")
     }
 

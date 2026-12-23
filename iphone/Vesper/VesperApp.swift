@@ -4,20 +4,24 @@ import SwiftUI
 
 @main
 struct VesperApp: App {
-    @State private var signIn = SignIn(login: nil)
+    #if !COVE_DEVICE
+    @State private var signIn = SignIn()
+    #endif
 
     var body: some Scene {
         WindowGroup {
             Group {
-                #if COVE_PROOF
+                #if COVE_DEVICE
+                SessionView(service: .secondLife)
+                #elseif COVE_PROOF
                 if let scene = ProcessInfo.processInfo.environment["COVE_SAMPLE"] {
                     SampleChats(scene: scene)
                 } else if let service = ProcessInfo.processInfo.environment["SIGN_IN_SAMPLE"] {
                     SampleSignIn(id: service)
                 } else if ProcessInfo.processInfo.environment["COVE_LOCAL"] == "1" {
-                    LocalChat(https: false)
+                    SessionView(service: .local(https: false))
                 } else if ProcessInfo.processInfo.environment["COVE_LOCAL"] == "https" {
-                    LocalChat(https: true)
+                    SessionView(service: .local(https: true))
                 } else {
                     Welcome(signIn: signIn)
                 }
@@ -115,6 +119,10 @@ struct Welcome: View {
                     Button("Cancel", action: signIn.cancel)
                         .frame(minHeight: 44)
                 }
+                if signIn.canSignOut {
+                    Button("Sign out", action: signIn.signOut)
+                        .frame(minHeight: 44)
+                }
                 if let notice {
                     Text(notice)
                         .foregroundStyle(Color.coveSecondary).font(.footnote)
@@ -141,7 +149,9 @@ struct Welcome: View {
 
     private var notice: String? {
         switch signIn.phase {
+        #if !COVE_DEVICE
         case .unavailable: "Sign-in is unavailable in this build."
+        #endif
         case .cancelling: "Cancelling login…"
         case .failed(let message): message
         default: nil

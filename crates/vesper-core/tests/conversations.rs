@@ -19,10 +19,12 @@ fn friends_replace_in_supplied_order_without_creating_or_removing_chats() {
 
     let first = Friend {
         person: person("a", "Zoe"),
+        resolved: true,
         online: false,
     };
     let second = Friend {
         person: person("b", "Ari"),
+        resolved: true,
         online: true,
     };
     chats.replace_friends(vec![first.clone(), second.clone()]);
@@ -209,4 +211,38 @@ fn nearby_actions_select_the_exact_avatar_and_never_an_object_or_system_label() 
     chats.open(Some(first));
     assert_eq!(chats.active().unwrap().draft, "For the first Alex");
     assert!(chats.snapshot().recent.is_empty());
+}
+
+#[test]
+fn incoming_account_name_cannot_replace_a_resolved_friend_or_move_another_chat() {
+    let mut chats = Conversations::default();
+    let display = person("a", "Zoë Moon");
+    let other = person("b", "Zoë Moon");
+    let account = person("a", "Alpha Resident");
+    chats.replace_friends(vec![Friend {
+        person: display.clone(),
+        resolved: true,
+        online: false,
+    }]);
+    chats.open(Some(display.clone()));
+    chats.edit("keep this".into());
+    chats.receive(
+        Some(account.clone()),
+        account,
+        "hello".into(),
+        1,
+        vesper_core::Source::Avatar,
+    );
+    assert_eq!(chats.active().unwrap().peer.as_ref(), Some(&display));
+    chats.record(Some(other.clone()), None, "newer".into(), 2);
+    chats.update_friend(Friend {
+        person: display.clone(),
+        resolved: true,
+        online: true,
+    });
+    let snapshot = chats.snapshot();
+    assert_eq!(snapshot.recent[0].peer, &other);
+    assert_eq!(snapshot.recent[1].peer, &display);
+    assert_eq!(snapshot.active.unwrap().peer.as_ref(), Some(&display));
+    assert_eq!(snapshot.active.unwrap().draft, "keep this");
 }

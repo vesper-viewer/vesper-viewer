@@ -4,10 +4,13 @@
 import http.client
 import http.server
 import json
+import secrets
 import ssl
 import subprocess
 import tempfile
 import threading
+import uuid
+import xml.etree.ElementTree as ET
 import xmlrpc.client
 from pathlib import Path
 
@@ -42,13 +45,29 @@ def certificates(directory, device):
         yield tls
 
 
-def region_login(fields):
-    fields["token"] = ""
+ORIGIN = "https://127.0.0.1:9443"
+FRIENDS = {str(uuid.uuid4()): name for name in ("Zoë Moon", "Bea Sea", "Bea Sea", None)}
+
+
+def region_login(fields, grant):
+    fields["token"] = fields["mfa_hash"] = ""
     body = xmlrpc.client.dumps((fields,), methodname="login_to_simulator").encode()
     region = http.client.HTTPConnection("127.0.0.1", 9000, timeout=30)
     try:
         region.request("POST", "/", body, {"Content-Type": "text/xml"})
-        return region.getresponse().read()
+        document = ET.fromstring(region.getresponse().read())
+        result = document.find("./params/param/value/struct")
+        additions = {
+            "seed_capability": ORIGIN + "/seed",
+            "buddy-list": [{"buddy_id": key} for key in FRIENDS],
+            "mfa_hash": grant,
+        }
+        for member in list(result):
+            if member.findtext("name") in additions:
+                result.remove(member)
+        values = xmlrpc.client.dumps((additions,), methodresponse=True)
+        result.extend(ET.fromstring(values).find("./params/param/value/struct"))
+        return ET.tostring(document)
     finally:
         region.close()
 
@@ -57,7 +76,36 @@ class Challenge(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def do_GET(self):
+        if not self.server.trusted:
+            self.send_error(403)
+            return
+        if self.path.startswith("/names?"):
+            rows = "".join(
+                f"<map><key>id</key><uuid>{key}</uuid><key>username</key><string>unused</string>"
+                f"<key>display_name</key><string>{name}</string></map>"
+                for key, name in FRIENDS.items() if name and key in self.path
+            )
+            self.respond(f"<llsd><map><key>agents</key><array>{rows}</array></map></llsd>".encode())
+            return
+        if self.path == "/end-session" and self.server.answers in (6, 7):
+            self.server.end_session()
+            self.send_response(204)
+            self.end_headers()
+            return
+        if self.path != "/pause-region" or self.server.answers != 4:
+            self.send_error(404)
+            return
+        subprocess.run(["docker", "pause", self.server.region], check=True)
+        self.server.paused = True
+        self.send_response(204)
+        self.end_headers()
+
     def do_POST(self):
+        if self.server.trusted and self.path == "/seed":
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.respond(f"<llsd><map><key>GetDisplayNames</key><string>{ORIGIN}/names</string></map></llsd>".encode())
+            return
         self.server.requests += 1
         if not self.server.trusted:
             self.send_error(403)
@@ -67,7 +115,18 @@ class Challenge(http.server.BaseHTTPRequestHandler):
         if method != "login_to_simulator" or fields["first"] != "Ada":
             raise ValueError("Unexpected login")
         token = fields.pop("token")
+        remembered = fields.pop("mfa_hash")
+        if remembered != self.server.expected_grant:
+            raise ValueError("Unexpected device trust")
+        self.server.expected_grant = ""
         if not token:
+            if remembered and self.server.answers == 7:
+                self.server.events.append("reuse")
+                self.respond(region_login(fields, secrets.token_hex(24)))
+                return
+            if self.server.paused:
+                self.server.resume()
+                self.server.reconnected = True
             self.server.initial = fields
             self.server.events.append("challenge")
             reason = "mfa_challenge"
@@ -76,6 +135,11 @@ class Challenge(http.server.BaseHTTPRequestHandler):
                 raise ValueError("Unexpected challenge answer")
             self.server.initial = None
             self.server.answers += 1
+            if self.server.answers == 5:
+                # The reader timed out while the simulator clock was stopped. Wait for
+                # removal before the manual retry, even on regions with longer timeouts.
+                self.server.end_session()
+                self.server.check_removals(self.server.region, "Ada", 2)
             if self.server.answers in (1, 5):
                 self.server.events.append("reject")
                 reason = "key"
@@ -84,7 +148,10 @@ class Challenge(http.server.BaseHTTPRequestHandler):
                 reason = "mfa_challenge"
             else:
                 self.server.events.append("accept")
-                self.respond(region_login(fields))
+                grant = secrets.token_hex(24)
+                if self.server.answers in (4, 7):
+                    self.server.expected_grant = grant
+                self.respond(region_login(fields, grant))
                 return
         result = {"login": "false", "reason": reason}
         self.respond(xmlrpc.client.dumps((result,), methodresponse=True).encode())
@@ -98,13 +165,25 @@ class Challenge(http.server.BaseHTTPRequestHandler):
 
 
 class Server(http.server.HTTPServer):
-    def __init__(self, tls, trusted):
+    def __init__(self, tls, trusted, region):
         super().__init__(("127.0.0.1", 9443), Challenge)
+        self.region = region
+        self.paused = self.reconnected = False
         self.tls = tls
         self.trusted = trusted
         self.connections = self.requests = self.answers = 0
         self.events = []
+        self.expected_grant = ""
         self.failed = False
+
+    def end_session(self):
+        subprocess.run(["docker", "exec", "-i", self.region, "sh", "-c",
+                        "cat > /proc/1/fd/0"], input=b"kick user Ada Resident\n", check=True)
+
+    def resume(self):
+        if self.paused:
+            subprocess.run(["docker", "unpause", self.region], check=True)
+            self.paused = False
 
     def get_request(self):
         raw, address = super().get_request()
@@ -116,7 +195,7 @@ class Server(http.server.HTTPServer):
         self.failed = True
 
 
-def walkthrough(device, directory, password, run_ui):
+def walkthrough(device, directory, password, run_ui, region, check_removals):
     devices = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "booted", "-j"]))
     booted = [d["udid"] for group in devices["devices"].values() for d in group]
     if booted != [device] or (directory / "device").read_text().strip() != device:
@@ -125,7 +204,8 @@ def walkthrough(device, directory, password, run_ui):
         invalid, valid = certificates(Path(folder), device)
     for tls, test, bundle in [(invalid, "testWrongCertificate", "Certificate"),
                               (valid, "testChallenge", "Challenge")]:
-        with Server(tls, tls is valid) as server:
+        with Server(tls, tls is valid, region) as server:
+            server.check_removals = check_removals
             worker = threading.Thread(target=server.serve_forever)
             worker.start()
             try:
@@ -134,13 +214,16 @@ def walkthrough(device, directory, password, run_ui):
             finally:
                 server.shutdown()
                 worker.join()
+                server.resume()
             assert server.connections and not server.failed
             if tls is invalid:
                 assert server.requests == 0
                 print("Wrong certificate refused before HTTP", flush=True)
             else:
-                expected = ["challenge", "challenge", "challenge", "reject", "challenge", "repeat",
+                expected = ["challenge", "challenge", "reject", "challenge", "repeat",
                             "challenge", "accept", "challenge", "accept",
-                            "challenge", "reject", "challenge", "accept"]
+                            "challenge", "reject", "challenge", "accept",
+                            "challenge", "accept", "reuse", "challenge"]
+                assert server.reconnected
                 assert server.events == expected and server.requests == len(expected), server.events
                 print("HTTPS requests:", *server.events, flush=True)

@@ -19,7 +19,7 @@ struct SampleSignIn: View {
     var body: some View {
         VStack {
             switch signIn.phase {
-            case .signedIn(_, let warning):
+            case .signedIn(let warning):
                 Text("Sample login accepted")
                 Text(sample.username)
                 if let warning { Text(warning) }
@@ -28,7 +28,7 @@ struct SampleSignIn: View {
             case .signingOut:
                 ProgressView("Signing out…")
             default:
-                Welcome(signIn: signIn)
+                Welcome(signIn: signIn, heading: "Sample login · Test accounts only")
                 if sample.pending != nil {
                     Button("Finish sample login", action: sample.finish)
                 }

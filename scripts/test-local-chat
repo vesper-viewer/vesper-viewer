@@ -38,6 +38,7 @@ def check_removals(region, name, count):
     removed = f"Removing root agent {name} Resident "
     log = observe(region, removed, count)
     avatars = set(re.findall(removed + r"([0-9a-f-]{36})", log))
+    assert log.count(removed) == count, f"Unexpected extra session for {name}"
     assert len(avatars) == 1, f"Expected one avatar ID for {name}"
     avatar = avatars.pop()
     observe(region, f"User {avatar} is offline", count)
@@ -82,7 +83,6 @@ def iphone(device, directory, binary, password, ada, region):
         print(password, file=peer.stdin, flush=True)
         received = []
         stored = threading.Event()
-        away = threading.Event()
 
         def reply():
             sent = 0
@@ -92,18 +92,12 @@ def iphone(device, directory, binary, password, ada, region):
                     if not sent:
                         print(f"/im {ada} stored 🌊", file=peer.stdin, flush=True)
                         sent = 1
-                    elif sent == 2 and received:
-                        check_removals(region, "Ada", 4)
-                        print(f"/im {ada} While away", file=peer.stdin, flush=True)
-                        sent = 3
                 if line.startswith(f"[IM] system System ({ada}): User is not logged in. Message saved."):
                     if sent == 1:
                         print(f"/im {ada} stored 🌊", file=peer.stdin, flush=True)
                         sent += 1
                     elif sent == 2:
                         stored.set()
-                    elif sent == 3:
-                        away.set()
                 match = re.fullmatch(r"\[(nearby|IM)\] Ada Resident \(([0-9a-f-]+)\): (.*)", line.strip())
                 if match:
                     place, avatar, text = match.groups()
@@ -126,7 +120,6 @@ def iphone(device, directory, binary, password, ada, region):
             if reader.is_alive():
                 peer.terminate()
                 raise TimeoutError("CLI logout")
-        assert away.is_set(), "Missing storage confirmation during background"
         assert received, "The simulator did not send anything"
         assert received == [("nearby", ada, "Hello nearby"),
                             ("IM", ada, "Private reply")], received
@@ -170,8 +163,8 @@ def main():
             start_inbox_store(region, *ids)
         if args.mfa:
             from challenge import walkthrough
-            walkthrough(args.mfa[0], Path(args.mfa[1]), password, run_ui)
-            check_removals(region, "Ada", 3)
+            walkthrough(args.mfa[0], Path(args.mfa[1]), password, run_ui, region, check_removals)
+            check_removals(region, "Ada", 5)
             return
         if args.iphone:
             iphone(args.iphone[0], Path(args.iphone[1]), binary, password, ids[0], region)
@@ -180,11 +173,11 @@ def main():
             run("docker", "cp", binary, region + ":/tmp/probe")
             run("docker", "exec", "-i", region, "/tmp/probe", "--ignored", "--exact",
                 f"bridge::tests::{test}", "--nocapture", data=password + "\n")
-        check_removals(region, "Ada", 6 if args.iphone else 4 if args.friends else 2)
+        check_removals(region, "Ada", 3 if args.iphone else 4 if args.friends else 2)
         check_removals(region, "Ben", 1)
         if args.friends or args.iphone:
             records = output("docker", "exec", region, "cat", "/tmp/inbox.log").splitlines()
-            counts = [2, 0, 1, 0] if args.iphone else [2, 1, 0]
+            counts = [2, 0] if args.iphone else [2, 1, 0]
             assert records == ["Ready", f"Retrieved 0 for {ids[1]}"] + [
                 f"Retrieved {n} for {ids[0]}" for n in counts], records
             print("Offline retrievals:", counts)

@@ -1,7 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
 
-#[cfg(all(feature = "preview", any(target_abi = "sim", target_os = "linux")))]
-mod local;
+#[cfg(any(feature = "preview", feature = "ios-login"))]
+mod session;
+
+#[cfg(all(feature = "preview", target_os = "ios", not(target_abi = "sim")))]
+compile_error!("Proof cannot run on an iPhone");
+
+#[cfg(all(feature = "ios-login", target_abi = "sim"))]
+compile_error!("Second Life sign-in cannot run in the simulator");
+
+#[cfg(all(feature = "ios-login-proof", target_os = "ios"))]
+compile_error!("The identity check runs only on the host");
 
 use std::ffi::{CStr, CString, c_char};
 use vesper_core::{Conversations, Person};
@@ -10,14 +19,14 @@ use vesper_core::{Conversations, Person};
 struct Store {
     chats: Conversations,
     json: CString,
-    #[cfg(all(feature = "preview", any(target_abi = "sim", target_os = "linux")))]
-    local: Option<local::Session>,
+    #[cfg(any(feature = "preview", feature = "ios-login"))]
+    session: Option<session::Session>,
 }
 
 impl Store {
     fn stop_typing(&mut self) {
-        #[cfg(all(feature = "preview", any(target_abi = "sim", target_os = "linux")))]
-        if let Some(session) = &mut self.local {
+        #[cfg(any(feature = "preview", feature = "ios-login"))]
+        if let Some(session) = &mut self.session {
             session.typing(None);
         }
     }
@@ -43,13 +52,13 @@ extern "C" fn vesper_snapshot(store: &mut Store) -> *const c_char {
     struct Snapshot<'a> {
         #[serde(flatten)]
         chats: vesper_core::Snapshot<'a>,
-        #[cfg(all(feature = "preview", any(target_abi = "sim", target_os = "linux")))]
-        connection: Option<&'a local::Connection>,
+        #[cfg(any(feature = "preview", feature = "ios-login"))]
+        connection: Option<&'a session::Connection>,
     }
     let snapshot = Snapshot {
         chats: store.chats.snapshot(),
-        #[cfg(all(feature = "preview", any(target_abi = "sim", target_os = "linux")))]
-        connection: store.local.as_ref().map(|session| &session.connection),
+        #[cfg(any(feature = "preview", feature = "ios-login"))]
+        connection: store.session.as_ref().map(|session| &session.connection),
     };
     let bytes = serde_json::to_vec(&snapshot).expect("serializable chat snapshot");
     store.json = CString::new(bytes).expect("JSON escapes null characters");
@@ -90,8 +99,8 @@ unsafe extern "C" fn vesper_edit(store: &mut Store, text: *const u8, len: usize)
     store
         .chats
         .edit(String::from_utf8_lossy(bytes).into_owned());
-    #[cfg(all(feature = "preview", any(target_abi = "sim", target_os = "linux")))]
-    if let Some(session) = &mut store.local {
+    #[cfg(any(feature = "preview", feature = "ios-login"))]
+    if let Some(session) = &mut store.session {
         session.typing(store.chats.active().filter(|chat| !chat.draft.is_empty()));
     }
 }
@@ -108,12 +117,34 @@ extern "C" fn vesper_sample(store: &mut Store, now: i64, roster_only: bool) {
 #[unsafe(no_mangle)]
 extern "C" fn vesper_preview_reply(store: &mut Store, now: i64) {
     if let Some(active) = store.chats.snapshot().active {
+        let nearby = active.peer.is_none();
         store
             .chats
             .record(active.peer.clone(), None, active.draft.clone(), now);
         store.chats.edit(String::new());
+        if !store.chats.snapshot().friends.is_empty() {
+            store.chats.update_friend(vesper_core::Friend {
+                person: Person {
+                    id: "101".into(),
+                    name: "Theo Lake".into(),
+                },
+                online: nearby,
+                resolved: true,
+            });
+        }
     }
 }
 
 #[cfg(all(test, feature = "preview", target_os = "linux"))]
 mod tests;
+
+#[cfg(all(feature = "ios-login-proof", target_os = "macos"))]
+#[expect(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn vesper_check_id0(id0: *const [u8; 16], expected_hex: *const c_char) -> bool {
+    // SAFETY: The host check lends 16 bytes and a null-terminated string for this call.
+    let (id0, expected) = unsafe { (*id0, CStr::from_ptr(expected_hex)) };
+    expected
+        .to_str()
+        .is_ok_and(|hex| vesper_engine::ios_login_proof(id0, hex))
+}

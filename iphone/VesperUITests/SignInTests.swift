@@ -114,6 +114,29 @@ final class SignInTests: XCTestCase {
         capture("replacement")
     }
 
+    func testSignOutAfterCancellingAutomaticLogin() {
+        launchSample()
+        enter("sample.resident", "red lighthouse")
+        logIn.tap()
+        assertAccepted()
+        app.launchEnvironment["SIGN_IN_DELAYED"] = "1"
+        relaunch()
+        let finish = app.buttons["Finish sample login"]
+        XCTAssertTrue(finish.waitForExistence(timeout: 10))
+        app.buttons["Cancel"].tap()
+        finish.tap()
+        let signOut = app.buttons["Sign out"]
+        XCTAssertTrue(signOut.waitForExistence(timeout: 10))
+        capture("cancelled-automatic")
+        signOut.tap()
+        expectation(for: NSPredicate(format: "exists == NO"), evaluatedWith: signOut)
+        waitForExpectations(timeout: 10)
+        assertEmptyForm()
+        relaunch()
+        assertEmptyForm()
+        XCTAssertFalse(finish.exists)
+    }
+
     func testBackgroundKeepsTypedLogin() {
         launchSample()
         enter("sample.resident", "red lighthouse")
@@ -130,6 +153,8 @@ final class SignInTests: XCTestCase {
         app.launchEnvironment["SIGN_IN_SAMPLE"] = UUID().uuidString
         app.launch()
         XCTAssertTrue(username.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Sample login · Test accounts only"].exists)
+        XCTAssertFalse(app.staticTexts["Log in to Second Life"].exists)
     }
 
     private func relaunch() {

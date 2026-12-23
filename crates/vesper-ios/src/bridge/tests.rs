@@ -2,7 +2,7 @@
 
 #![allow(unsafe_code)]
 
-use super::{local::*, *};
+use super::{session::*, *};
 use serde_json::Value;
 use std::time::{Duration, Instant};
 
@@ -33,7 +33,15 @@ fn login(name: &CStr, password: &CStr) -> Store {
 
 fn begin_login(name: &CStr, password: &CStr) -> Store {
     let mut store = Store::default();
-    assert!(unsafe { vesper_login(&mut store, name.as_ptr(), password.as_ptr(), false) });
+    assert!(unsafe {
+        vesper_login(
+            &mut store,
+            name.as_ptr(),
+            password.as_ptr(),
+            false,
+            c"".as_ptr(),
+        )
+    });
     store
 }
 
@@ -269,9 +277,7 @@ fn friends() {
     std::io::stdin().read_line(&mut input).unwrap();
     let password = CString::new(input.trim()).unwrap();
     let mut ben = login(c"Ben", &password);
-    let roster = wait(&mut ben, |s| {
-        s["friends"][0]["person"]["name"] == "Ada Resident"
-    });
+    let roster = wait(&mut ben, |s| s["friends"][0]["person"]["id"].is_string());
     assert_eq!(roster["friends"].as_array().unwrap().len(), 1);
     assert_eq!(roster["friends"][0]["online"], false);
     let peer = &roster["friends"][0]["person"];
@@ -302,10 +308,12 @@ fn friends() {
 
     let mut ada = login(c"Ada", &password);
     let state = wait(&mut ben, |s| s["friends"][0]["online"] == true);
-    assert_eq!(state["friends"][0]["person"], *peer);
+    assert_eq!(state["friends"][0]["person"]["id"], peer["id"]);
+    assert_eq!(state["active"]["peer"]["id"], peer["id"]);
     assert_eq!(state["active"]["draft"], "keep this");
     let received = wait(&mut ada, |s| {
         s["friends"][0]["online"] == true
+            && s["friends"][0]["resolved"] == true
             && s["friends"][0]["person"]["name"] == "Ben Resident"
             && s["recent"][0]["unread"] == 2
     });
@@ -325,7 +333,13 @@ fn friends() {
     println!("Two stored IMs from {sender} with original times: {lines:?}");
     edit(&mut ada, "private draft");
     let reconnect = |store: &mut Store| unsafe {
-        vesper_login(store, c"Ada".as_ptr(), password.as_ptr(), false)
+        vesper_login(
+            store,
+            c"Ada".as_ptr(),
+            password.as_ptr(),
+            false,
+            c"".as_ptr(),
+        )
     };
     assert!(!reconnect(&mut ada));
     logout(&mut ada);
@@ -337,7 +351,15 @@ fn friends() {
     wait(&mut ben, |s| {
         s["active"]["messages"][5]["text"] == "User is not logged in. Message saved."
     });
-    assert!(unsafe { vesper_login(&mut ada, c"Ada".as_ptr(), c"wrong".as_ptr(), false) });
+    assert!(unsafe {
+        vesper_login(
+            &mut ada,
+            c"Ada".as_ptr(),
+            c"wrong".as_ptr(),
+            false,
+            c"".as_ptr(),
+        )
+    });
     let refused = wait(&mut ada, |s| s["connection"]["closed"] == true);
     assert!(
         refused["connection"]["warning"]
