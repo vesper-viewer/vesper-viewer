@@ -337,9 +337,21 @@ fn friends() {
     wait(&mut ben, |s| {
         s["active"]["messages"][5]["text"] == "User is not logged in. Message saved."
     });
+    assert!(unsafe { vesper_login(&mut ada, c"Ada".as_ptr(), c"wrong".as_ptr(), false) });
+    let refused = wait(&mut ada, |s| s["connection"]["closed"] == true);
+    assert!(
+        refused["connection"]["warning"]
+            .as_str()
+            .unwrap()
+            .contains("refused")
+    );
+    assert!(refused["active"].is_null());
+    assert!(refused["recent"].as_array().unwrap().is_empty());
     assert!(reconnect(&mut ada));
     assert!(!reconnect(&mut ada));
-    wait(&mut ada, |s| s["connection"]["region"].is_string());
+    let retried = wait(&mut ada, |s| s["connection"]["region"].is_string());
+    assert_eq!(retried["active"]["draft"], "private draft");
+    assert_eq!(retried["active"]["messages"], opened["active"]["messages"]);
     wait(&mut ben, |s| s["friends"][0]["online"] == true);
     vesper_start_inbox(&mut ada);
     vesper_start_inbox(&mut ada);

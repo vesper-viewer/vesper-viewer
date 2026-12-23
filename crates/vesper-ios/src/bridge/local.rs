@@ -349,7 +349,11 @@ pub(super) unsafe extern "C" fn vesper_login(
     // Keep the previous snapshot out of reach until the new grant identifies its owner.
     if let Some(previous) = store.local.take() {
         let history = std::mem::take(&mut store.chats);
-        session.returning = previous.avatar.map(|id| (id, history));
+        // A failed login has no avatar of its own. Keep the last authenticated history.
+        session.returning = previous
+            .avatar
+            .map(|id| (id, history))
+            .or(previous.returning);
     }
     store.local = Some(session);
     true

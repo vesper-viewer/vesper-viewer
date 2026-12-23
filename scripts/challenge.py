@@ -76,7 +76,7 @@ class Challenge(http.server.BaseHTTPRequestHandler):
                 raise ValueError("Unexpected challenge answer")
             self.server.initial = None
             self.server.answers += 1
-            if self.server.answers == 1:
+            if self.server.answers in (1, 5):
                 self.server.events.append("reject")
                 reason = "key"
             elif self.server.answers == 2:
@@ -140,7 +140,7 @@ def walkthrough(device, directory, password, run_ui):
                 print("Wrong certificate refused before HTTP", flush=True)
             else:
                 expected = ["challenge", "challenge", "challenge", "reject", "challenge", "repeat",
-                            "challenge", "accept",
-                            "challenge", "accept", "challenge", "accept"]
+                            "challenge", "accept", "challenge", "accept",
+                            "challenge", "reject", "challenge", "accept"]
                 assert server.events == expected and server.requests == len(expected), server.events
                 print("HTTPS requests:", *server.events, flush=True)

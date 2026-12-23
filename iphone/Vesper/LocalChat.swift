@@ -21,13 +21,14 @@ private final class LocalSession {
     }
 
     func login(_ credentials: Credentials) async throws -> SignIn.Logout {
-        notice = nil
-        let chats = self.chats ?? Chats()
+        let previous = self.chats
+        if previous == nil { notice = nil }
+        let chats = previous ?? Chats()
         self.chats = chats
         do {
             try await chats.connect(credentials, https: https)
         } catch {
-            self.chats = nil
+            self.chats = previous
             throw error
         }
         if ProcessInfo.processInfo.environment["COVE_HOLD_LOGIN"] == "1" {
@@ -35,7 +36,11 @@ private final class LocalSession {
         }
         return { exit in
             self.notice = await chats.logout()
-            if exit == .signOut { self.chats = nil }
+            switch exit {
+            case .background: break
+            case .cancelled: self.chats = previous
+            case .signOut: self.chats = nil
+            }
         }
     }
 
@@ -98,6 +103,9 @@ struct LocalChat: View {
                     }
                     .padding(.horizontal, 17)
                     if let warning { Text(warning).font(.footnote) }
+                    if let notice = session.notice {
+                        Text("Previous session · \(notice)").font(.footnote)
+                    }
                     if let warning = chats.snapshot?.connection?.warning {
                         Text(warning).font(.footnote)
                     }

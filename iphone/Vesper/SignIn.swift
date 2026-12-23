@@ -5,7 +5,7 @@ import Observation
 
 @MainActor @Observable
 final class SignIn {
-    enum Exit { case background, signOut }
+    enum Exit { case background, cancelled, signOut }
     typealias Logout = @MainActor (Exit) async -> Void
     typealias Login = @MainActor (Credentials) async throws -> Logout
 
@@ -92,7 +92,7 @@ final class SignIn {
                 return
             }
             if case .cancelling = phase {
-                await logout(.signOut)
+                await logout(.cancelled)
                 phase = .ready
                 return
             }
