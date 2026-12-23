@@ -6,7 +6,9 @@ The viewer will use [Vesper Engine](https://github.com/vesper-viewer/vesper-engi
 
 ## Status
 
-The iPhone app opens on the illustrated Cove welcome screen. Sign-in and network chat are unavailable. The simulator walkthrough uses isolated samples to exercise Friends, recent IMs and Nearby. Only the Proof configuration includes samples.
+The iPhone app opens on the illustrated Cove welcome screen. You can type a username and password, but **Log in** stays disabled because the app has no connection to Second Life yet. The simulator walkthrough uses isolated samples to exercise sign-in, Friends, recent IMs and Nearby. Only the Proof configuration includes samples.
+
+In the Proof walkthrough, Vesper saves one accepted login in the iPhone Keychain and signs in automatically on relaunch. Only that iPhone can read the item while unlocked. A failed attempt saves nothing. If you cancel and the service accepts the login later, Vesper closes that session. **Sign out** removes the saved login and returns to an empty form.
 
 The Rust library `vesper-core` owns conversations, drafts and unread counts. SwiftUI reads snapshots through `vesper-ios` and sends actions back to Rust. IMs and Nearby use one conversation view and composer.
 
