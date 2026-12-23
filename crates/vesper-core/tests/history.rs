@@ -224,3 +224,24 @@ fn a_misplaced_database_is_never_opened_as_another_avatar() {
     incoming(&mut wrong, 2, "temporary");
     assert_eq!(fs::read(&original).unwrap(), fs::read(&other).unwrap());
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn first_open_recovers_after_running_out_of_space() {
+    const FOLDER: &str = "VESPER_LIMITED_TEST_FOLDER";
+    if let Some(folder) = std::env::var_os(FOLDER) {
+        let mut chats = Conversations::default();
+        chats.restore(std::path::Path::new(&folder), "proof", Uuid::from_u128(1));
+        assert!(chats.snapshot().history_warning.is_some());
+        return;
+    }
+    let dir = Folder::new();
+    let child = std::process::Command::new("sh")
+        .args(["-ec", "trap '' XFSZ; ulimit -f 1; exec \"$0\" --exact first_open_recovers_after_running_out_of_space"])
+        .arg(std::env::current_exe().unwrap())
+        .env(FOLDER, &dir.0)
+        .output().unwrap();
+    assert!(child.status.success(), "{child:?}");
+    incoming(&mut dir.login("proof", 1), 2, "saved");
+    assert_eq!(dir.login("proof", 1).snapshot().unread, 1);
+}

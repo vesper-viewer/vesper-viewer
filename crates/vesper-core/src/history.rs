@@ -23,15 +23,10 @@ fn open(directory: &Path, service: &str, owner: Uuid) -> Result<Connection> {
         return Err(Error::InvalidQuery);
     }
     let path = directory.join(format!("{service}-{owner}.sqlite"));
-    let exists = path
-        .try_exists()
-        .map_err(|_| Error::InvalidPath(path.clone()))?;
-    let mut db = Connection::open(path)?;
-    db.busy_timeout(Duration::from_millis(100))?;
-    db.execute_batch(
-        "PRAGMA secure_delete=ON; PRAGMA temp_store=MEMORY; PRAGMA trusted_schema=OFF;",
-    )?;
-    if !exists {
+    let path_error = |_| Error::InvalidPath(path.clone());
+    if !path.try_exists().map_err(path_error)? {
+        let pending = tempfile::NamedTempFile::new_in(directory).map_err(path_error)?;
+        let mut db = Connection::open(pending.path())?;
         let tx = db.transaction()?;
         tx.execute_batch(
             "CREATE TABLE account(service TEXT NOT NULL, owner TEXT NOT NULL, version INTEGER NOT NULL);
@@ -46,7 +41,16 @@ fn open(directory: &Path, service: &str, owner: Uuid) -> Result<Connection> {
             (service, owner.to_string()),
         )?;
         tx.commit()?;
+        db.close().map_err(|(_, error)| error)?;
+        pending
+            .persist_noclobber(&path)
+            .map_err(|_| Error::InvalidPath(path.clone()))?;
     }
+    let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    db.busy_timeout(Duration::from_millis(100))?;
+    db.execute_batch(
+        "PRAGMA secure_delete=ON; PRAGMA temp_store=MEMORY; PRAGMA trusted_schema=OFF;",
+    )?;
     db.query_row(
         "SELECT 1 FROM account WHERE service=? AND owner=? AND version=1",
         (service, owner.to_string()),

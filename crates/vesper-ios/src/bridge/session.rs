@@ -66,12 +66,19 @@ fn ask_for_code(steps: &Sender<LoginStep>) -> Result<String, LoginError> {
     code.recv().map_err(|_| LoginError::Cancelled)
 }
 
+struct Returning {
+    owner: Uuid,
+    chats: Conversations,
+    interrupted: Vec<Event>,
+}
+
 pub(super) struct Session {
     pub(super) connection: Connection,
     avatar: Option<Uuid>,
     service: &'static str,
     deferred: Option<Vec<Event>>,
-    returning: Option<(Uuid, Conversations)>,
+    interrupted: Vec<Event>,
+    returning: Option<Returning>,
     client: std::sync::Arc<Client>,
     login: Option<Receiver<LoginStep>>,
     reply: Option<Sender<String>>,
@@ -236,6 +243,7 @@ impl Session {
             avatar: None,
             service: namespace,
             deferred: Some(Vec::new()),
+            interrupted: Vec::new(),
             returning: None,
             login: Some(login),
             reply: None,
@@ -285,8 +293,10 @@ impl Session {
                         self.trust = trust;
                     }
                     self.avatar = Some(id);
-                    if let Some((_, history)) = self.returning.take_if(|(owner, _)| *owner == id) {
-                        *chats = history;
+                    if let Some(previous) = self.returning.take_if(|previous| previous.owner == id)
+                    {
+                        *chats = previous.chats;
+                        self.interrupted = previous.interrupted;
                     }
                     // Logout can precede the worker starting its login.
                     if self.cancelled {
@@ -393,6 +403,20 @@ impl Session {
                 Event::Closed(reason) => {
                     self.pictures = pictures::Pictures::default();
                     self.trust = None;
+                    if self.inbox_pending
+                        && !self.cancelled
+                        && let Some(events) = self.deferred.take()
+                    {
+                        self.interrupted.extend(events.into_iter().filter(|event| {
+                            matches!(
+                                event,
+                                Event::Message {
+                                    conversation: Target::Im(_),
+                                    ..
+                                } | Event::OfflineMessage { .. }
+                            )
+                        }));
+                    }
                     self.inbox_pending = false;
                     for (_, pending) in self.pending.drain() {
                         chats.settle(pending, false);
@@ -557,9 +581,13 @@ fn replace_session(store: &mut Store, mut session: Session) {
     if let Some(previous) = store.session.take() {
         let history = std::mem::take(&mut store.chats);
         if session.service == previous.service {
-            session.returning = previous
-                .returning
-                .or_else(|| previous.avatar.map(|id| (id, history)));
+            session.returning = previous.returning.or_else(|| {
+                previous.avatar.map(|owner| Returning {
+                    owner,
+                    chats: history,
+                    interrupted: previous.interrupted,
+                })
+            });
         }
     }
     store.session = Some(session);
@@ -613,7 +641,8 @@ fn start_inbox(store: &mut Store, directory: &std::path::Path) {
         if let Some(owner) = session.avatar {
             store.chats.restore(directory, session.service, owner);
         }
-        let deferred = session.deferred.take().unwrap_or_default();
+        let mut deferred = std::mem::take(&mut session.interrupted);
+        deferred.extend(session.deferred.take().unwrap_or_default());
         session.connection.offline_unconfirmed = session.client.start_inbox().is_err();
         session.events(&mut store.chats, deferred);
     }
@@ -749,6 +778,7 @@ fn test_session(events: Receiver<Event>) -> Session {
         avatar: None,
         service: "proof",
         deferred: None,
+        interrupted: Vec::new(),
         returning: None,
         login: None,
         reply: None,
@@ -960,7 +990,11 @@ fn only_the_same_avatar_recovers_a_previous_conversation() {
         let mut session = test_session(channel().1);
         let (sender, login) = channel();
         session.login = Some(login);
-        session.returning = Some((owner, history));
+        session.returning = Some(Returning {
+            owner,
+            chats: history,
+            interrupted: Vec::new(),
+        });
         let mut chats = Conversations::default();
         session.poll(&mut chats);
         assert!(chats.active().is_none());
@@ -1187,6 +1221,60 @@ mod inbox_tests {
         session.poll(&mut chats);
         assert!(!session.connection.friends_available);
         assert!(chats.snapshot().friends.is_empty());
+    }
+
+    #[test]
+    fn a_dm_survives_a_reconnect_that_closes_before_inbox_acceptance() {
+        let folder = std::env::temp_dir().join(format!("vesper-return-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        let owner = Uuid::from_u128(1);
+        let mut store = Store::default();
+        for attempt in 0..3 {
+            let (sender, events) = channel();
+            let (steps, login) = channel();
+            let mut session = test_session(events);
+            session.login = Some(login);
+            session.deferred = Some(Vec::new());
+            replace_session(&mut store, session);
+            steps
+                .send(LoginStep::Finished(Ok(Accepted {
+                    id: owner,
+                    trust: None,
+                })))
+                .unwrap();
+            sender
+                .send(Event::Active {
+                    region: "test".into(),
+                })
+                .unwrap();
+            if attempt < 2 {
+                sender
+                    .send(Event::Message {
+                        conversation: Target::Im(Uuid::from_u128(2)),
+                        from: Speaker {
+                            id: Uuid::from_u128(2),
+                            name: "Alex".into(),
+                            kind: SpeakerKind::Avatar,
+                        },
+                        text: format!("entry {attempt}"),
+                    })
+                    .unwrap();
+            }
+            if attempt == 1 {
+                sender.send(Event::Closed(CloseReason::TimedOut)).unwrap();
+            }
+            vesper_poll(&mut store);
+            start_inbox(&mut store, &folder);
+            if attempt == 0 {
+                sender.send(Event::Closed(CloseReason::TimedOut)).unwrap();
+                vesper_poll(&mut store);
+            }
+        }
+        let mut restored = Conversations::default();
+        restored.restore(&folder, "proof", owner);
+        std::fs::remove_dir_all(folder).unwrap();
+        assert_eq!(restored.snapshot().unread, 2);
+        assert_eq!(restored.snapshot().recent[0].last.text, "entry 1");
     }
 
     #[test]

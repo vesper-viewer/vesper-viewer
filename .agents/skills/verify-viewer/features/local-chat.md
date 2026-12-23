@@ -45,3 +45,5 @@ Expect four retrievals for Ada with counts of 2, 0, 1 and 0, and four empty retr
 ## Local storage
 
 Run `cargo test --locked -p vesper-core --test history`. Check that the tests cover paging through older conversations and messages, identical names and content, unread counts, interrupted sends, late receipts after clearing, storage failure and account isolation. A locked or damaged database must produce a visible warning in the snapshot and leave the previous file intact. Nearby and draft text must be absent from storage.
+
+On Linux the first-open test limits file size for a child process. After the limit is gone, signing in again must create usable history without removing an existing database. Run `cargo test --locked -p vesper-ios --all-features a_dm_survives` to exercise region entry, a live DM and a disconnect in the same poll. Accept the next connection as the same avatar and verify both messages survive a fresh read.
