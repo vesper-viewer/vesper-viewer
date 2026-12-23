@@ -50,57 +50,63 @@ def executable(*args):
                 if row.get("executable"))
 
 
-def iphone(device, directory, binary, password):
+def run_ui(device, directory, test, bundle, variable, password):
     plan, = Path("target/xcode/Build/Products").glob("Vesper*.xctestrun")
     settings = plistlib.loads(plan.read_bytes())
     targets = [target for config in settings.get("TestConfigurations", [])
                for target in config["TestTargets"]] or [settings["VesperUITests"]]
     for target in targets:
-        target.setdefault("EnvironmentVariables", {})["COVE_TEST_PASSWORD"] = password
+        target.setdefault("EnvironmentVariables", {})[variable] = password
     local = plan.with_name("LocalChat-" + secrets.token_hex(6) + ".xctestrun")
     local.write_bytes(plistlib.dumps(settings))
     try:
-        with subprocess.Popen([binary, "http://127.0.0.1:9000/", "Ben", "Resident"],
-                              text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as peer:
-            print(password, file=peer.stdin, flush=True)
-            received = []
-
-            def reply():
-                for line in peer.stdout:
-                    print(line, end="", flush=True)
-                    match = re.fullmatch(r"\[(nearby|IM)\] Ada Resident \(([0-9a-f-]+)\): (.*)", line.strip())
-                    if match:
-                        place, avatar, text = match.groups()
-                        received.append((place, avatar, text))
-                        answer = "Hello Ada" if place == "nearby" else f"/im {avatar} Got your IM"
-                        print(answer, file=peer.stdin, flush=True)
-
-            reader = threading.Thread(target=reply, daemon=True)
-            reader.start()
-            try:
-                run("xcodebuild", "test-without-building", "-xctestrun", local,
-                    "-destination", f"platform=iOS Simulator,id={device}",
-                    "-parallel-testing-enabled", "NO", "-jobs", "2",
-                    "-only-testing:VesperUITests/LocalChatTests",
-                    "-resultBundlePath", directory / "LocalChat.xcresult")
-            finally:
-                if peer.poll() is None:
-                    print("/quit", file=peer.stdin, flush=True)
-                reader.join(timeout=20)
-                if reader.is_alive():
-                    peer.terminate()
-                    raise TimeoutError("CLI logout")
-            assert received, "The simulator did not send anything"
-            avatar = received[0][1]
-            assert received == [("nearby", avatar, "Hello nearby"),
-                                ("IM", avatar, "Private reply")], received
+        run("xcodebuild", "test-without-building", "-xctestrun", local,
+            "-destination", f"platform=iOS Simulator,id={device}",
+            "-parallel-testing-enabled", "NO", "-jobs", "2",
+            f"-only-testing:VesperUITests/{test}",
+            "-resultBundlePath", directory / f"{bundle}.xcresult")
     finally:
         local.unlink()
 
 
+def iphone(device, directory, binary, password):
+    with subprocess.Popen([binary, "http://127.0.0.1:9000/", "Ben", "Resident"],
+                          text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as peer:
+        print(password, file=peer.stdin, flush=True)
+        received = []
+
+        def reply():
+            for line in peer.stdout:
+                print(line, end="", flush=True)
+                match = re.fullmatch(r"\[(nearby|IM)\] Ada Resident \(([0-9a-f-]+)\): (.*)", line.strip())
+                if match:
+                    place, avatar, text = match.groups()
+                    received.append((place, avatar, text))
+                    answer = "Hello Ada" if place == "nearby" else f"/im {avatar} Got your IM"
+                    print(answer, file=peer.stdin, flush=True)
+
+        reader = threading.Thread(target=reply, daemon=True)
+        reader.start()
+        try:
+            run_ui(device, directory, "LocalChatTests", "LocalChat", "COVE_TEST_PASSWORD", password)
+        finally:
+            if peer.poll() is None:
+                print("/quit", file=peer.stdin, flush=True)
+            reader.join(timeout=20)
+            if reader.is_alive():
+                peer.terminate()
+                raise TimeoutError("CLI logout")
+        assert received, "The simulator did not send anything"
+        avatar = received[0][1]
+        assert received == [("nearby", avatar, "Hello nearby"),
+                            ("IM", avatar, "Private reply")], received
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--iphone", metavar=("DEVICE", "OUTPUT"), nargs=2)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--mfa", metavar=("DEVICE", "OUTPUT"), nargs=2)
+    modes.add_argument("--iphone", metavar=("DEVICE", "OUTPUT"), nargs=2)
     args = parser.parse_args()
     toolchain = Path(output("rustup", "which", "cargo")).parent
     os.environ["PATH"] = str(toolchain) + os.pathsep + os.environ["PATH"]
@@ -110,20 +116,26 @@ def main():
                   if p["name"] == "vesper-engine")
     compose = ["docker", "compose", "-p", "cove-" + secrets.token_hex(6),
                "-f", engine / "tools/opensim/compose.yaml"]
-    if args.iphone:
+    if args.iphone or args.mfa:
         compose.extend(["-f", engine / "tools/opensim/compose.mac.yaml"])
+    if args.iphone:
         binary = executable("build", "--manifest-path", engine / "Cargo.toml",
                             "--bin", "vesper", "--target-dir", "target/peer")
-    else:
+    elif not args.mfa:
         binary = executable("test", "--no-run", "--all-features", "-p", "vesper-ios")
     try:
         run(*compose, "up", "--build", "--wait", "--wait-timeout", "120")
         region = output(*compose, "ps", "-q", "region")
         password = secrets.token_hex(16)
-        for name in ("Ada", "Ben"):
+        for name in (("Ada",) if args.mfa else ("Ada", "Ben")):
             run("docker", "exec", "-i", region, "sh", "-c", "cat > /proc/1/fd/0",
                 data=f"create user {name} Resident {password} {name}@example.invalid\n\n\n")
             observe(region, f"Account {name} Resident ")
+        if args.mfa:
+            from challenge import walkthrough
+            walkthrough(args.mfa[0], Path(args.mfa[1]), password, run_ui)
+            check_removals(region, "Ada", 2)
+            return
         if args.iphone:
             iphone(args.iphone[0], Path(args.iphone[1]), binary, password)
         else:

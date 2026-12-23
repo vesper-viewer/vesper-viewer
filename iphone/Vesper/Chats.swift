@@ -122,9 +122,11 @@ final class Chats {
     }
 
     #if COVE_PROOF
-    func connect(_ credentials: Credentials) async throws {
+    private(set) var needsCode = false
+
+    func connect(_ credentials: Credentials, https: Bool) async throws {
         guard !credentials.username.utf8.contains(0), !credentials.password.utf8.contains(0),
-              vesper_login(store, credentials.username, credentials.password) else {
+              vesper_login(store, credentials.username, credentials.password, https) else {
             throw LocalFailure("Enter a local username and password.")
         }
         refresh()
@@ -134,8 +136,18 @@ final class Chats {
             }
             if connection.region != nil { return }
             await poll()
+            needsCode = vesper_needs_code(store)
         }
         throw LocalFailure("Couldn’t read the local session.")
+    }
+
+    func verify(_ code: String) {
+        if vesper_verify(store, code) { needsCode = false }
+    }
+
+    func cancelLogin() {
+        vesper_logout(store)
+        needsCode = false
     }
 
     func poll() async {

@@ -40,4 +40,4 @@ The Proof configuration enables simulator samples. Replies stay in memory. The s
 
 Build Debug and Release with the same simulator destination. For each build, launch once with `SIMCTL_CHILD_SIGN_IN_SAMPLE=ignored` and once with `SIMCTL_CHILD_COVE_SAMPLE=populated` using `xcrun simctl launch --terminate-running-process "$device" org.vesper-viewer.Vesper` after installation. Check that both launches show the unavailable welcome screen. Check version `0.1.0` and build `1` in all three app bundles.
 
-The local conversation test skips when the region is absent. Run the [local chat walkthrough](local-chat.md) before removing the device. Check Debug and Release again with `SIMCTL_CHILD_COVE_LOCAL=1`. The welcome screen must still show that sign-in is unavailable. These tests never use Second Life.
+The three integration tests skip during the sample run. Run the [local chat](local-chat.md) and [verification code](verification-code.md) walkthroughs in order before removing the device. Check Debug and Release again with `SIMCTL_CHILD_COVE_LOCAL=1`. The welcome screen must still show that sign-in is unavailable. These tests never use Second Life.

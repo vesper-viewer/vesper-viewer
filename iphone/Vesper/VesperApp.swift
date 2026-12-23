@@ -15,7 +15,9 @@ struct VesperApp: App {
                 } else if let service = ProcessInfo.processInfo.environment["SIGN_IN_SAMPLE"] {
                     SampleSignIn(id: service)
                 } else if ProcessInfo.processInfo.environment["COVE_LOCAL"] == "1" {
-                    LocalChat()
+                    LocalChat(https: false)
+                } else if ProcessInfo.processInfo.environment["COVE_LOCAL"] == "https" {
+                    LocalChat(https: true)
                 } else {
                     Welcome(signIn: signIn)
                 }

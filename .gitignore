@@ -1,3 +1,4 @@
 /target
 .DS_Store
 xcuserdata/
+/scripts/__pycache__/

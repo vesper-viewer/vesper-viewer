@@ -15,7 +15,7 @@ Run `cargo metadata --locked --no-deps --format-version 1`. Check that `vesper-c
 
 ## Drive
 
-Follow the [feature map](features/README.md). Run `scripts/check` and `cargo test --workspace --all-features --locked`. For app or bridge changes, run the iPhone and local chat walkthroughs too.
+Follow the [feature map](features/README.md). Run `scripts/check` and `cargo test --workspace --all-features --locked`. For app or bridge changes, run the iPhone, local chat and verification code walkthroughs too.
 
 ## Evidence
 
