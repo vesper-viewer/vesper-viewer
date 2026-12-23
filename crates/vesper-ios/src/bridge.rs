@@ -9,17 +9,20 @@ struct Store {
     json: CString,
 }
 
+#[expect(unsafe_code)]
 #[unsafe(no_mangle)]
 extern "C" fn vesper_create() -> *mut Store {
     Box::into_raw(Box::default())
 }
 
+#[expect(unsafe_code)]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn vesper_destroy(store: *mut Store) {
     // SAFETY: Swift transfers its unique handle back once at deinit.
     drop(unsafe { Box::from_raw(store) });
 }
 
+#[expect(unsafe_code)]
 #[unsafe(no_mangle)]
 extern "C" fn vesper_snapshot(store: &mut Store) -> *const c_char {
     let bytes = serde_json::to_vec(&store.chats.snapshot()).expect("serializable chat snapshot");
@@ -27,16 +30,19 @@ extern "C" fn vesper_snapshot(store: &mut Store) -> *const c_char {
     store.json.as_ptr()
 }
 
+#[expect(unsafe_code)]
 #[unsafe(no_mangle)]
 extern "C" fn vesper_close(store: &mut Store) {
     store.chats.close();
 }
 
+#[expect(unsafe_code)]
 #[unsafe(no_mangle)]
 extern "C" fn vesper_nearby(store: &mut Store) {
     store.chats.open(None);
 }
 
+#[expect(unsafe_code)]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn vesper_im(store: &mut Store, id: *const c_char, name: *const c_char) {
     // SAFETY: Both strings are borrowed from Swift for this call.
@@ -47,6 +53,7 @@ unsafe extern "C" fn vesper_im(store: &mut Store, id: *const c_char, name: *cons
     }));
 }
 
+#[expect(unsafe_code)]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn vesper_edit(store: &mut Store, text: *const u8, len: usize) {
     // SAFETY: Swift lends a UTF-8 buffer with at least len bytes for this call.
@@ -57,12 +64,14 @@ unsafe extern "C" fn vesper_edit(store: &mut Store, text: *const u8, len: usize)
 }
 
 #[cfg(all(feature = "preview", target_abi = "sim"))]
+#[expect(unsafe_code)]
 #[unsafe(no_mangle)]
 extern "C" fn vesper_sample(store: &mut Store, now: i64, roster_only: bool) {
     crate::preview::populate(&mut store.chats, now, roster_only);
 }
 
 #[cfg(all(feature = "preview", target_abi = "sim"))]
+#[expect(unsafe_code)]
 #[unsafe(no_mangle)]
 extern "C" fn vesper_preview_reply(store: &mut Store, now: i64) {
     if let Some(active) = store.chats.snapshot().active {
