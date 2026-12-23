@@ -116,6 +116,7 @@ private struct ChatsList: View {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(row.peer.name).font(.callout.weight(.semibold))
                                 Text(row.last.preview)
+                                    .accessibilityValue(row.last.delivery)
                                     .font(.subheadline).foregroundStyle(Color.coveSecondary)
                             }
                             .lineLimit(1)

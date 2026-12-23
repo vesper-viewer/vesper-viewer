@@ -62,7 +62,7 @@ final class LocalChatTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Welcome Area"].waitForExistence(timeout: 5))
         type("Hello nearby")
         send.tap()
-        XCTAssertTrue(app.staticTexts["Received by region"].waitForExistence(timeout: 10))
+        checkReceipt("Hello nearby")
         XCTAssertTrue(app.staticTexts["Hello Ada"].waitForExistence(timeout: 45))
         let myMessage = app.staticTexts["You, Hello nearby"]
         XCTAssertTrue(myMessage.exists)
@@ -130,6 +130,7 @@ final class LocalChatTests: XCTestCase {
         capture("local-quick-return")
         send.tap()
         XCTAssertTrue(app.staticTexts["Got your IM"].waitForExistence(timeout: 45))
+        checkReceipt("Private reply")
         capture("local-im")
         app.buttons["Chats"].tap()
         XCTAssertTrue(app.buttons["recent-" + ben].exists)
@@ -144,6 +145,17 @@ final class LocalChatTests: XCTestCase {
         capture("local-signed-out")
         relaunch()
         capture("local-relaunched")
+    }
+
+    private func checkReceipt(_ text: String) {
+        let bubble = app.staticTexts.matching(NSPredicate(
+            format: "label == %@ AND value == 'Received by region'", "You, " + text
+        )).firstMatch
+        XCTAssertTrue(bubble.waitForExistence(timeout: 10))
+        let captions = app.staticTexts.matching(NSPredicate(
+            format: "label IN %@", ["Received by region", "Sending…", "Sending"]
+        ))
+        XCTAssertEqual(captions.count, 0)
     }
 
     private func leaveApp() {

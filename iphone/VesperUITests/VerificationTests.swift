@@ -107,10 +107,27 @@ final class VerificationTests: XCTestCase {
         }
         capture("verified-return")
         app.buttons["Send"].tap()
-        XCTAssertTrue(app.staticTexts["Received by region"].waitForExistence(timeout: 10))
+        checkBubble("Keep this draft", "Received by region")
+        app.buttons["Chats"].tap()
+        let friend = app.buttons.matching(NSPredicate(format: "label == 'Bea Sea'")).firstMatch
+        let recipient = String(friend.identifier.dropFirst("friend-".count))
+        friend.tap()
+        composer.tap()
+        composer.typeText("Private test")
+        try await region("pause-region")
+        app.buttons["Send"].tap()
+        checkBubble("Private test", "Sending")
+        capture("im-pending")
+        composer.tap()
+        composer.typeText("Another IM")
+        app.buttons["Nearby"].tap()
+        composer.tap()
+        composer.typeText("Public test")
+        app.buttons["Send"].tap()
+        checkBubble("Public test", "Sending")
+        capture("nearby-pending")
         composer.tap()
         composer.typeText("After loss")
-        try await region("pause-region")
         answer()
         XCTAssertTrue(refused.waitForExistence(timeout: 75))
         XCTAssertFalse(composer.exists)
@@ -127,6 +144,10 @@ final class VerificationTests: XCTestCase {
         XCTAssertEqual(composer.value as? String, "After loss")
         XCTAssertTrue(app.staticTexts["You, Keep this draft"].exists)
         capture("reconnected")
+        checkRetry("Public test", draft: "After loss", area: "nearby")
+        app.buttons["Chats"].tap()
+        app.buttons["recent-" + recipient].tap()
+        checkRetry("Private test", draft: "Another IM", area: "im")
         try await endSession()
         waitForCode()
         XCTAssertEqual(remember.value as? String, "0")
@@ -170,6 +191,40 @@ final class VerificationTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(250))
         }
         XCTFail("Missing or misplaced friend picture")
+    }
+
+    private func checkBubble(_ text: String, _ status: String) {
+        let bubble = app.staticTexts.matching(NSPredicate(
+            format: "label == %@ AND value == %@", "You, " + text, status
+        ))
+        XCTAssertTrue(bubble.firstMatch.waitForExistence(timeout: 10))
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == %@", "You, " + text)).count, 1)
+        let captions = app.staticTexts.matching(NSPredicate(
+            format: "label IN %@", ["Received by region", "Sending…", "Sending"]
+        ))
+        XCTAssertEqual(captions.count, 0)
+    }
+
+    private func checkRetry(_ text: String, draft: String, area: String) {
+        let retry = app.buttons["Retry"]
+        let alert = app.alerts["Send again?"]
+        let composer = app.descendants(matching: .any)["composer"]
+        checkBubble(text, "Unconfirmed")
+        XCTAssertTrue(retry.isEnabled)
+        XCTAssertFalse(alert.exists)
+        capture(area + "-retry")
+        retry.tap()
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        capture(area + "-confirm")
+        alert.buttons["Cancel"].tap()
+        checkBubble(text, "Unconfirmed")
+        XCTAssertEqual(composer.value as? String, draft)
+        retry.tap()
+        alert.buttons["Send again"].tap()
+        checkBubble(text, "Received by region")
+        XCTAssertFalse(retry.exists)
+        XCTAssertEqual(composer.value as? String, draft)
+        capture(area + "-accepted")
     }
 
     private func region(_ command: String) async throws {

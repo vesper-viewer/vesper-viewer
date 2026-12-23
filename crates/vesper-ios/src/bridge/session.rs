@@ -10,8 +10,8 @@ use std::{
 };
 use vesper_core::{Conversation, Conversations, Friend, Pending, Person, Source};
 use vesper_engine::{
-    Client, CloseReason, Conversation as Target, Credentials, Event, LoginError, SendId, Speaker,
-    SpeakerKind, Uuid,
+    Client, CloseReason, Conversation as Target, Credentials, Event, LoginError, SendError, SendId,
+    Speaker, SpeakerKind, Uuid,
 };
 
 #[derive(Default, serde::Serialize)]
@@ -590,6 +590,9 @@ pub(super) extern "C" fn vesper_send(store: &mut Store) {
     let Some(session) = &mut store.session else {
         return;
     };
+    if session.cancelled || session.connection.region.is_none() {
+        return;
+    }
     session.poll(&mut store.chats);
     let Some(active) = store.chats.active() else {
         return;
@@ -608,7 +611,29 @@ pub(super) extern "C" fn vesper_send(store: &mut Store) {
         Ok(id) => {
             session.pending.insert(id, store.chats.accepted(now()));
         }
+        Err(SendError::NotActive) if !active.draft.contains('\0') => store.chats.failed(now()),
         Err(error) => store.chats.rejected(format!("Not sent, {error}.")),
+    }
+}
+
+#[expect(unsafe_code)]
+#[unsafe(no_mangle)]
+pub(super) extern "C" fn vesper_retry(store: &mut Store, ticket: u64) {
+    let Some(session) = &mut store.session else {
+        return;
+    };
+    session.poll(&mut store.chats);
+    if session.cancelled || session.connection.region.is_none() || session.inbox_pending {
+        return;
+    }
+    let Some(to) = store.chats.active().and_then(target) else {
+        return;
+    };
+    if let Some((id, pending)) = store
+        .chats
+        .retry(ticket, |text| session.client.send(to, text).ok())
+    {
+        session.pending.insert(id, pending);
     }
 }
 
@@ -672,6 +697,39 @@ mod login_tests {
 
     use super::*;
     use std::sync::mpsc::TryRecvError;
+
+    #[test]
+    fn refusal_keeps_invalid_text_editable_and_sign_out_stops_retry() {
+        // The bridge still has a region when the underlying link has gone away.
+        let mut session = test_session(channel().1);
+        session.connection.region = Some("test".into());
+        let mut store = Store {
+            session: Some(session),
+            ..Store::default()
+        };
+        store.chats.open(None);
+        for invalid in ["a\0b".into(), "a".repeat(1024)] {
+            store.chats.edit(invalid.clone());
+            vesper_send(&mut store);
+            let chat = store.chats.active().unwrap();
+            assert_eq!(chat.draft, invalid);
+            assert!(chat.error.is_some());
+            assert!(chat.messages.is_empty());
+        }
+        store.chats.edit("original".into());
+        vesper_send(&mut store);
+        let first = &store.chats.active().unwrap().messages[0];
+        assert_eq!(first.source, Source::Failed);
+        let ticket = first.retry.unwrap();
+        store.chats.edit("independent".into());
+        vesper_logout(&mut store);
+        vesper_retry(&mut store, ticket);
+        vesper_send(&mut store);
+        let chat = store.chats.active().unwrap();
+        assert_eq!(chat.messages.len(), 1);
+        assert_eq!(chat.messages[0].retry, Some(ticket));
+        assert_eq!(chat.draft, "independent");
+    }
 
     #[test]
     fn single_and_legacy_account_names_reach_the_same_identity() {

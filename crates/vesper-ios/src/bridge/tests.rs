@@ -95,6 +95,48 @@ fn exchange(sender: &mut Store, receiver: &mut Store, text: &str) -> Value {
     speaker.clone()
 }
 
+// Stage the missing ACK locally, then exercise real sends and receipts in both chats.
+fn retry_once(sender: &mut Store, receiver: &mut Store, text: &str) {
+    let before = snapshot(receiver)["active"]["messages"]
+        .as_array()
+        .unwrap()
+        .len();
+    sender.chats.edit(text.into());
+    let pending = sender.chats.accepted(1);
+    sender.chats.settle(pending, false);
+    sender.chats.edit("next draft".into());
+    let state = snapshot(sender);
+    let row = state["active"]["messages"].as_array().unwrap().len() - 1;
+    let original = &state["active"]["messages"][row];
+    let ticket = original["retry"].as_u64().unwrap();
+    vesper_retry(sender, ticket);
+    vesper_retry(sender, ticket);
+    let sent = wait(sender, |s| {
+        s["active"]["messages"][row]["source"] == "acknowledged"
+    });
+    assert_eq!(sent["active"]["draft"], "next draft");
+    assert_eq!(sent["active"]["messages"][row]["id"], original["id"]);
+    assert_eq!(
+        sent["active"]["messages"].as_array().unwrap().len(),
+        row + 1
+    );
+    vesper_retry(sender, ticket);
+    // A later distinct message exposes duplicate deliveries ahead of it.
+    vesper_send(sender);
+    let received = wait(receiver, |s| {
+        s["active"]["messages"][before + 1]["text"].is_string()
+    });
+    assert_eq!(received["active"]["messages"][before]["text"], text);
+    assert_eq!(
+        received["active"]["messages"][before + 1]["text"],
+        "next draft"
+    );
+    assert_eq!(
+        received["active"]["messages"].as_array().unwrap().len(),
+        before + 2
+    );
+}
+
 fn logout(store: &mut Store) {
     vesper_logout(store);
     let state = wait(store, |s| s["connection"]["closed"] == true);
@@ -156,6 +198,8 @@ fn local_chat() {
     assert_eq!(dismissed["active"]["messages"].as_array().unwrap().len(), 4);
     assert_eq!(dismissed["recent"], serde_json::json!([]));
     switch_same_name_profiles(&mut a, line, &ben);
+    retry_once(&mut a, &mut b, "Nearby retry 🌊");
+    edit(&mut a, "nearby draft");
     im(&mut a, &ben);
     im(&mut b, &ada);
     edit(&mut a, "private draft");
@@ -165,6 +209,7 @@ fn local_chat() {
     assert_eq!(snapshot(&mut a)["active"]["draft"], "private draft");
     assert_eq!(exchange(&mut a, &mut b, "Ada IM"), ada);
     assert_eq!(exchange(&mut b, &mut a, "Ben IM"), ben);
+    retry_once(&mut a, &mut b, "Private retry 🌊");
     let long = "🌊".repeat(256);
     edit(&mut a, &long);
     vesper_send(&mut a);

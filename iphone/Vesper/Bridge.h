@@ -36,6 +36,7 @@ VesperPicture vesper_picture(VesperStore *store, const char *id, uint64_t ticket
 void vesper_forget_picture(VesperStore *store, uint64_t ticket);
 void vesper_profile(VesperStore *store, uint64_t message);
 void vesper_send(VesperStore *store);
+void vesper_retry(VesperStore *store, uint64_t ticket);
 void vesper_logout(VesperStore *store);
 #endif
 #ifdef COVE_IDENTITY_TEST
