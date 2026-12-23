@@ -35,7 +35,7 @@ struct ChatHome: View {
                     ConversationView(conversation: active, chats: chats, send: send)
                         .id(active.peer?.id)
                 } else {
-                    ChatsList(snapshot: snapshot, open: chats.open)
+                    ChatsList(snapshot: snapshot, chats: chats)
                 }
                 HStack(spacing: 0) {
                     tab("Chats", "bubble.left", selected: !nearby, action: chats.close)
@@ -67,7 +67,7 @@ struct ChatHome: View {
 
 private struct ChatsList: View {
     let snapshot: Snapshot
-    let open: (Person) -> Void
+    let chats: Chats
 
     var body: some View {
         ScrollView {
@@ -81,9 +81,13 @@ private struct ChatsList: View {
                     ScrollView(.horizontal) {
                         HStack(spacing: 0) {
                             ForEach(snapshot.friends, id: \.person.id) { friend in
-                                Button { open(friend.person) } label: {
+                                Button { chats.open(friend.person) } label: {
                                     VStack(spacing: 6) {
+                                        #if COVE_PROOF || COVE_DEVICE
+                                        FriendPicture(chats: chats, friend: friend)
+                                        #else
                                         Avatar(person: friend.person, online: friend.online, size: 47)
+                                        #endif
                                         Text(friend.person.name).font(.footnote).fixedSize()
                                     }
                                     .frame(minWidth: 60)
@@ -106,7 +110,7 @@ private struct ChatsList: View {
                     if row.peer.id != snapshot.recent.first?.peer.id {
                         Divider().overlay(Color.covePanel)
                     }
-                    Button { open(row.peer) } label: {
+                    Button { chats.open(row.peer) } label: {
                         HStack(spacing: 11) {
                             Avatar(person: row.peer, online: presence(row.peer), size: 45)
                             VStack(alignment: .leading, spacing: 3) {
@@ -170,10 +174,11 @@ private struct Avatar: View {
     let person: Person
     let online: Bool?
     let size: CGFloat
+    var picture: CGImage? = nil
 
     var body: some View {
-        Image("av\(person.paletteIndex)")
-            .resizable().frame(width: size, height: size).clipShape(Circle())
+        let image = picture.map { Image(decorative: $0, scale: 1) } ?? Image("av\(person.paletteIndex)")
+        image.resizable().scaledToFill().frame(width: size, height: size).clipShape(Circle())
             .overlay(alignment: .bottomTrailing) {
                 if let online {
                     Circle().fill(online ? Color(red: 0.35, green: 0.89, blue: 0.65) : Color.coveBase)
@@ -185,3 +190,29 @@ private struct Avatar: View {
             .accessibilityHidden(true)
     }
 }
+
+#if COVE_PROOF || COVE_DEVICE
+private struct FriendPicture: View {
+    let chats: Chats
+    let friend: Friend
+    @State private var visible = false
+    @State private var image: CGImage?
+
+    var body: some View {
+        Avatar(person: friend.person, online: friend.online, size: 47, picture: image)
+            .onGeometryChange(for: Bool.self) { geometry in
+                let frame = geometry.frame(in: .local)
+                guard let horizontal = geometry.bounds(of: .scrollView(axis: .horizontal)),
+                      let vertical = geometry.bounds(of: .scrollView(axis: .vertical)) else { return false }
+                return horizontal.intersection(vertical).intersects(frame)
+            } action: { visible = $0 }
+            .task(id: visible ? friend.person.id : nil) {
+                image = nil
+                guard visible, let data = await chats.picture(for: friend.person.id),
+                      !Task.isCancelled else { return }
+                let decoded = await ThumbnailDecoder.shared.decode(data)
+                if !Task.isCancelled { image = decoded }
+            }
+    }
+}
+#endif

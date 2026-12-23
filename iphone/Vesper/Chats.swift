@@ -204,6 +204,23 @@ final class Chats {
         if vesper_poll(store) { refresh() }
     }
 
+    @ObservationIgnored private var nextTicket: UInt64 = 0
+
+    func picture(for id: String) async -> Data? {
+        nextTicket += 1
+        let ticket = nextTicket
+        defer { vesper_forget_picture(store, ticket) }
+        while !Task.isCancelled {
+            let result = vesper_picture(store, id, ticket)
+            if !result.pending {
+                guard let bytes = result.bytes, (1...2_097_152).contains(result.length) else { return nil }
+                return Data(bytes: bytes, count: result.length)
+            }
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+        return nil
+    }
+
     func profile(_ message: Message?) {
         vesper_profile(store, message?.id ?? 0)
         refresh()

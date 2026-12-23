@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
+mod pictures;
+
 use super::{CStr, Store, c_char};
 use std::{
     collections::HashMap,
@@ -76,6 +78,7 @@ pub(super) struct Session {
     inbox_pending: bool,
     events: Receiver<Event>,
     pending: HashMap<SendId, Pending>,
+    pictures: pictures::Pictures,
     typing: Option<Target>,
 }
 
@@ -226,6 +229,7 @@ impl Session {
             events,
             connection: Connection::default(),
             pending: HashMap::new(),
+            pictures: pictures::Pictures::default(),
             typing: None,
         }
     }
@@ -302,6 +306,13 @@ impl Session {
                             .collect(),
                     );
                 }
+                Event::FriendPicture {
+                    request,
+                    avatar,
+                    image,
+                } => {
+                    self.pictures.finish(avatar, request, image);
+                }
                 Event::FriendChanged(entry) => {
                     self.connection.friends_available = true;
                     chats.update_friend(friend(entry));
@@ -353,6 +364,7 @@ impl Session {
                     }
                 }
                 Event::Closed(reason) => {
+                    self.pictures = pictures::Pictures::default();
                     self.trust = None;
                     self.inbox_pending = false;
                     chats.disconnected();
@@ -607,6 +619,7 @@ pub(super) extern "C" fn vesper_logout(store: &mut Store) {
         session.typing(None);
         session.client.log_out();
         session.cancelled = true;
+        session.pictures = pictures::Pictures::default();
         session.trust = None;
         session.reply = None;
     }
@@ -648,6 +661,7 @@ fn test_session(events: Receiver<Event>) -> Session {
         inbox_pending: false,
         events,
         pending: HashMap::new(),
+        pictures: pictures::Pictures::default(),
         typing: None,
     }
 }

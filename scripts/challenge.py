@@ -46,10 +46,24 @@ def certificates(directory, device):
 
 
 ORIGIN = "https://127.0.0.1:9443"
-FRIENDS = {str(uuid.uuid4()): name for name in ("Zoë Moon", "Bea Sea", "Bea Sea", None)}
 
 
-def region_login(fields, grant):
+def picture(directory, color, raw):
+    # Two easily distinguished synthetic pictures. Exercise both JP2 and raw J2K.
+    ppm, jp2 = directory / "avatar.ppm", directory / "avatar.jp2"
+    pixels = bytearray(b"P6\n256 256\n255\n")
+    for y in range(256):
+        for x in range(256):
+            stripe = abs(x - (y if raw else 255 - y)) < 18
+            pixels.extend((255, 255, 255) if stripe else color)
+    ppm.write_bytes(pixels)
+    subprocess.run(["sips", "-s", "format", "jp2", ppm, "--out", jp2],
+                   check=True, stdout=subprocess.DEVNULL)
+    data = jp2.read_bytes()
+    return data.split(b"jp2c", 1)[1] if raw else data
+
+
+def region_login(fields, grant, friends):
     fields["token"] = fields["mfa_hash"] = ""
     body = xmlrpc.client.dumps((fields,), methodname="login_to_simulator").encode()
     region = http.client.HTTPConnection("127.0.0.1", 9000, timeout=30)
@@ -59,7 +73,7 @@ def region_login(fields, grant):
         result = document.find("./params/param/value/struct")
         additions = {
             "seed_capability": ORIGIN + "/seed",
-            "buddy-list": [{"buddy_id": key} for key in FRIENDS],
+            "buddy-list": [{"buddy_id": key} for key in friends],
             "mfa_hash": grant,
         }
         for member in list(result):
@@ -80,11 +94,36 @@ class Challenge(http.server.BaseHTTPRequestHandler):
         if not self.server.trusted:
             self.send_error(403)
             return
+        if self.path in ("/show-names", "/show-pictures"):
+            if self.path == "/show-names":
+                self.server.show_names.set()
+            else:
+                self.server.show.set()
+            self.send_response(204)
+            self.end_headers()
+            return
+        if self.path.startswith("/texture?texture_id="):
+            key = self.path.split("=", 1)[1]
+            if self.headers.get("Accept") != "image/x-j2c" or key not in self.server.friends:
+                raise ValueError("Unexpected asset request")
+            data = self.server.pictures.get(key)
+            if data is None:
+                self.server.missing = True
+                self.send_error(404)
+                return
+            self.server.loading.set()
+            if not self.server.show.wait(timeout=8):
+                raise TimeoutError("Picture release")
+            self.respond(data, "image/x-j2c")
+            self.server.sent.add(key)
+            return
         if self.path.startswith("/names?"):
+            if not self.server.show_names.wait(timeout=15) or not self.server.loading.wait(timeout=15):
+                raise TimeoutError("Expected visible friends and a pending texture before name resolution")
             rows = "".join(
                 f"<map><key>id</key><uuid>{key}</uuid><key>username</key><string>unused</string>"
                 f"<key>display_name</key><string>{name}</string></map>"
-                for key, name in FRIENDS.items() if name and key in self.path
+                for key, name in self.server.friends.items() if name and key in self.path
             )
             self.respond(f"<llsd><map><key>agents</key><array>{rows}</array></map></llsd>".encode())
             return
@@ -103,8 +142,9 @@ class Challenge(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         if self.server.trusted and self.path == "/seed":
-            self.rfile.read(int(self.headers["Content-Length"]))
-            self.respond(f"<llsd><map><key>GetDisplayNames</key><string>{ORIGIN}/names</string></map></llsd>".encode())
+            request = self.rfile.read(int(self.headers["Content-Length"]))
+            key, path = ("GetTexture", "texture") if b"GetTexture" in request else ("GetDisplayNames", "names")
+            self.respond(f"<llsd><map><key>{key}</key><string>{ORIGIN}/{path}</string></map></llsd>".encode())
             return
         self.server.requests += 1
         if not self.server.trusted:
@@ -122,7 +162,7 @@ class Challenge(http.server.BaseHTTPRequestHandler):
         if not token:
             if remembered and self.server.answers == 7:
                 self.server.events.append("reuse")
-                self.respond(region_login(fields, secrets.token_hex(24)))
+                self.respond(region_login(fields, secrets.token_hex(24), self.server.friends))
                 return
             if self.server.paused:
                 self.server.resume()
@@ -151,20 +191,20 @@ class Challenge(http.server.BaseHTTPRequestHandler):
                 grant = secrets.token_hex(24)
                 if self.server.answers in (4, 7):
                     self.server.expected_grant = grant
-                self.respond(region_login(fields, grant))
+                self.respond(region_login(fields, grant, self.server.friends))
                 return
         result = {"login": "false", "reason": reason}
         self.respond(xmlrpc.client.dumps((result,), methodresponse=True).encode())
 
-    def respond(self, data):
+    def respond(self, data, content_type="text/xml"):
         self.send_response(200)
-        self.send_header("Content-Type", "text/xml")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
 
 
-class Server(http.server.HTTPServer):
+class Server(http.server.ThreadingHTTPServer):
     def __init__(self, tls, trusted, region):
         super().__init__(("127.0.0.1", 9443), Challenge)
         self.region = region
@@ -195,17 +235,27 @@ class Server(http.server.HTTPServer):
         self.failed = True
 
 
-def walkthrough(device, directory, password, run_ui, region, check_removals):
+def walkthrough(device, directory, password, run_ui, region, check_removals, peers):
     devices = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "booted", "-j"]))
     booted = [d["udid"] for group in devices["devices"].values() for d in group]
     if booted != [device] or (directory / "device").read_text().strip() != device:
         raise ValueError("Use the single disposable simulator recorded by the walkthrough.")
     with tempfile.TemporaryDirectory() as folder:
         invalid, valid = certificates(Path(folder), device)
+        missing, first, second = sorted(peers)
+        pictures = {first: picture(Path(folder), (255, 80, 10), False),
+                    second: picture(Path(folder), (0, 195, 224), True)}
     for tls, test, bundle in [(invalid, "testWrongCertificate", "Certificate"),
                               (valid, "testChallenge", "Challenge")]:
         with Server(tls, tls is valid, region) as server:
             server.check_removals = check_removals
+            server.friends = {first: "Bea Sea", second: "Bea Sea", missing: "Zoë Moon", str(uuid.uuid4()): None}
+            server.pictures = pictures
+            server.show_names = threading.Event()
+            server.loading = threading.Event()
+            server.show = threading.Event()
+            server.sent = set()
+            server.missing = False
             worker = threading.Thread(target=server.serve_forever)
             worker.start()
             try:
@@ -224,6 +274,7 @@ def walkthrough(device, directory, password, run_ui, region, check_removals):
                             "challenge", "accept", "challenge", "accept",
                             "challenge", "reject", "challenge", "accept",
                             "challenge", "accept", "reuse", "challenge"]
+                assert server.show.is_set() and server.sent == set(pictures) and server.missing
                 assert server.reconnected
                 assert server.events == expected and server.requests == len(expected), server.events
                 print("HTTPS requests:", *server.events, flush=True)

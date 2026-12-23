@@ -17,7 +17,7 @@ preview = ["vesper-engine/ios-login-fixture"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-vesper-engine = { git = "https://github.com/vesper-viewer/vesper-engine", rev = "b22c17b3f68c35a747ad433ed3ac5a0b259a5547", optional = true }
+vesper-engine = { git = "https://github.com/vesper-viewer/vesper-engine", rev = "11f81a6190b424898882778179b9c18fddc5e292", optional = true }
 serde_json = "1"
 vesper-core = { path = "../vesper-core" }
 
