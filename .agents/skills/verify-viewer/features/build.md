@@ -10,8 +10,13 @@ Open the repository root in a terminal after setup.
 
 ## Driving it with Cargo
 
-Run `cargo build --locked -p vesper-core`, then `cargo doc --locked --no-deps -p vesper-core`. Check that Cargo produces a nonempty `target/debug/libvesper_core.rlib` and open `target/doc/vesper_core/index.html` as text to confirm the crate name.
+```sh
+cargo build --locked -p vesper-core --message-format=json
+cargo doc --locked --no-deps -p vesper-core --message-format=json
+```
+
+In each command's JSON output, find the `compiler-artifact` message with `target.name` set to `vesper_core`. Use the paths in `filenames`. Check that the build's `.rlib` file is nonempty. Open the documentation's `index.html` as text and confirm the title includes `vesper_core`.
 
 ## Gotchas
 
-If Cargo reports another target directory, use the location from `cargo metadata`. Build success alone says nothing about Second Life connectivity.
+`cargo metadata` reports the target root. Setting `CARGO_BUILD_TARGET` can place both artifacts in a target-specific subdirectory. Build success alone says nothing about Second Life connectivity.

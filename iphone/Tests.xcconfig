@@ -1,0 +1,2 @@
+PRODUCT_BUNDLE_IDENTIFIER = org.vesper-viewer.VesperUITests
+TEST_TARGET_NAME = Vesper
