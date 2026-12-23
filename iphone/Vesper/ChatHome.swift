@@ -134,7 +134,7 @@ private struct ChatsList: View {
                             Avatar(person: row.peer, online: presence(row.peer), size: 45)
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(row.peer.name).font(.callout.weight(.semibold))
-                                Text(row.last.preview)
+                                Text("\(row.last.previewPrefix)\(row.last.renderedText)")
                                     .accessibilityValue(row.last.delivery)
                                     .font(.subheadline).foregroundStyle(Color.coveSecondary)
                             }

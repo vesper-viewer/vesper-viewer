@@ -47,13 +47,19 @@ struct Message: Decodable, Identifiable {
         }
     }
 
-    var preview: String {
+    var action: String? {
+        guard text.hasPrefix("/me ") else { return nil }
+        let rest = text.dropFirst(4).drop(while: { $0.isWhitespace })
+        return rest.isEmpty ? nil : String(rest)
+    }
+
+    var previewPrefix: String {
         switch source {
-        case .failed: "Not sent · \(text)"
-        case .unconfirmed: "Unconfirmed · \(text)"
-        case .system: "System · \(text)"
-        case .object: "Object · \(text)"
-        default: sender == nil ? "You · \(text)" : text
+        case .failed: "Not sent · "
+        case .unconfirmed: "Unconfirmed · "
+        case .system: "System · "
+        case .object: "Object · "
+        default: sender == nil ? "You · " : ""
         }
     }
 }
