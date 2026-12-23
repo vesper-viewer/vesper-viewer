@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""Drive two bridge clients on Linux, or one iPhone simulator and a CLI peer."""
+
+import argparse
+import json
+import os
+import plistlib
+import re
+import secrets
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+
+def output(*args):
+    return subprocess.check_output(args, text=True).strip()
+
+
+def run(*args, data=None):
+    subprocess.run(args, input=data, text=True, check=True)
+
+
+def observe(region, text, count=1):
+    start = time.monotonic()
+    while True:
+        log = output("docker", "exec", region, "cat", "OpenSim.log")
+        if log.count(text) >= count:
+            print(f"{text} (observed {count})", flush=True)
+            return log
+        if time.monotonic() - start > 30:
+            raise TimeoutError(f"Expected {count} occurrences of {text}")
+        time.sleep(0.2)
+
+
+def check_removals(region, name, count):
+    removed = f"Removing root agent {name} Resident "
+    log = observe(region, removed, count)
+    avatars = set(re.findall(removed + r"([0-9a-f-]{36})", log))
+    assert len(avatars) == 1, f"Expected one avatar ID for {name}"
+    avatar = avatars.pop()
+    observe(region, f"User {avatar} is offline", count)
+    observe(region, f"Remove caps for agent {avatar}", count)
+
+
+def executable(*args):
+    build = output("cargo", *args, "--locked", "--message-format=json")
+    return next(row["executable"] for row in map(json.loads, build.splitlines())
+                if row.get("executable"))
+
+
+def iphone(device, directory, binary, password):
+    plan, = Path("target/xcode/Build/Products").glob("Vesper*.xctestrun")
+    settings = plistlib.loads(plan.read_bytes())
+    targets = [target for config in settings.get("TestConfigurations", [])
+               for target in config["TestTargets"]] or [settings["VesperUITests"]]
+    for target in targets:
+        target.setdefault("EnvironmentVariables", {})["COVE_TEST_PASSWORD"] = password
+    local = plan.with_name("LocalChat-" + secrets.token_hex(6) + ".xctestrun")
+    local.write_bytes(plistlib.dumps(settings))
+    try:
+        with subprocess.Popen([binary, "http://127.0.0.1:9000/", "Ben", "Resident"],
+                              text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as peer:
+            print(password, file=peer.stdin, flush=True)
+            received = []
+
+            def reply():
+                for line in peer.stdout:
+                    print(line, end="", flush=True)
+                    match = re.fullmatch(r"\[(nearby|IM)\] Ada Resident \(([0-9a-f-]+)\): (.*)", line.strip())
+                    if match:
+                        place, avatar, text = match.groups()
+                        received.append((place, avatar, text))
+                        answer = "Hello Ada" if place == "nearby" else f"/im {avatar} Got your IM"
+                        print(answer, file=peer.stdin, flush=True)
+
+            reader = threading.Thread(target=reply, daemon=True)
+            reader.start()
+            try:
+                run("xcodebuild", "test-without-building", "-xctestrun", local,
+                    "-destination", f"platform=iOS Simulator,id={device}",
+                    "-parallel-testing-enabled", "NO", "-jobs", "2",
+                    "-only-testing:VesperUITests/LocalChatTests",
+                    "-resultBundlePath", directory / "LocalChat.xcresult")
+            finally:
+                if peer.poll() is None:
+                    print("/quit", file=peer.stdin, flush=True)
+                reader.join(timeout=20)
+                if reader.is_alive():
+                    peer.terminate()
+                    raise TimeoutError("CLI logout")
+            assert received, "The simulator did not send anything"
+            avatar = received[0][1]
+            assert received == [("nearby", avatar, "Hello nearby"),
+                                ("IM", avatar, "Private reply")], received
+    finally:
+        local.unlink()
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--iphone", metavar=("DEVICE", "OUTPUT"), nargs=2)
+    args = parser.parse_args()
+    toolchain = Path(output("rustup", "which", "cargo")).parent
+    os.environ["PATH"] = str(toolchain) + os.pathsep + os.environ["PATH"]
+    packages = json.loads(output("cargo", "metadata", "--format-version=1",
+                                 "--locked", "--all-features"))["packages"]
+    engine = next(Path(p["manifest_path"]).parents[2] for p in packages
+                  if p["name"] == "vesper-engine")
+    compose = ["docker", "compose", "-p", "cove-" + secrets.token_hex(6),
+               "-f", engine / "tools/opensim/compose.yaml"]
+    if args.iphone:
+        compose.extend(["-f", engine / "tools/opensim/compose.mac.yaml"])
+        binary = executable("build", "--manifest-path", engine / "Cargo.toml",
+                            "--bin", "vesper", "--target-dir", "target/peer")
+    else:
+        binary = executable("test", "--no-run", "--all-features", "-p", "vesper-ios")
+    try:
+        run(*compose, "up", "--build", "--wait", "--wait-timeout", "120")
+        region = output(*compose, "ps", "-q", "region")
+        password = secrets.token_hex(16)
+        for name in ("Ada", "Ben"):
+            run("docker", "exec", "-i", region, "sh", "-c", "cat > /proc/1/fd/0",
+                data=f"create user {name} Resident {password} {name}@example.invalid\n\n\n")
+            observe(region, f"Account {name} Resident ")
+        if args.iphone:
+            iphone(args.iphone[0], Path(args.iphone[1]), binary, password)
+        else:
+            run("docker", "cp", binary, region + ":/tmp/probe")
+            run("docker", "exec", "-i", region, "/tmp/probe", "--ignored", "--exact",
+                "bridge::tests::local_chat", "--nocapture", data=password + "\n")
+        check_removals(region, "Ada", 3 if args.iphone else 2)
+        check_removals(region, "Ben", 1)
+    finally:
+        run(*compose, "down", "--volumes", "--rmi", "local")
+
+
+if __name__ == "__main__":
+    main()

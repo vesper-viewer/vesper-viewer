@@ -11,9 +11,11 @@ publish.workspace = true
 crate-type = ["staticlib"]
 
 [features]
-preview = []
+preview = ["dep:vesper-engine"]
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
+vesper-engine = { git = "https://github.com/vesper-viewer/vesper-engine", rev = "f6b00f4a16e4c1445aa010e9e6592477250f231a", optional = true }
 serde_json = "1"
 vesper-core = { path = "../vesper-core" }
 

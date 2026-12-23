@@ -2,3 +2,4 @@
 
 - [Build the Rust library](build.md) covers the library and generated documentation.
 - [Walk through Cove](iphone.md) covers the iPhone app, the Swift bridge and the shared conversation model.
+- [Local chat](local-chat.md) covers two-way messages, typing, avatar profiles and session cleanup against OpenSimulator.

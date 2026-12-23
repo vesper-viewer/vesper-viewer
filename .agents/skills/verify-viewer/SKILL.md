@@ -7,7 +7,7 @@ description: Verifies the Vesper Viewer Rust workspace and the SwiftUI iPhone ap
 
 ## Launch
 
-Follow [Development](../../../README.md#development) from the repository root. Use a separate checkout for each run. No account or service is needed.
+Follow [Development](../../../README.md#development) from the repository root. Use a separate checkout for each run. Local chat verification requires Docker Compose. Use only the disposable accounts created by the walkthrough.
 
 ## Doctor
 
@@ -15,7 +15,7 @@ Run `cargo metadata --locked --no-deps --format-version 1`. Check that `vesper-c
 
 ## Drive
 
-Follow the [feature map](features/README.md). Run `scripts/check` and `cargo test --workspace --all-features --locked`. For app or bridge changes, run the iPhone walkthrough too.
+Follow the [feature map](features/README.md). Run `scripts/check` and `cargo test --workspace --all-features --locked`. For app or bridge changes, run the iPhone and local chat walkthroughs too.
 
 ## Evidence
 
