@@ -26,6 +26,14 @@ bool vesper_needs_code(const VesperStore *store);
 bool vesper_verify(VesperStore *store, const char *code);
 void vesper_start_inbox(VesperStore *store);
 bool vesper_poll(VesperStore *store);
+// Borrowed until the next store call. Copy the bytes before releasing the ticket.
+typedef struct {
+    const uint8_t *_Nullable bytes;
+    size_t length;
+    bool pending;
+} VesperPicture;
+VesperPicture vesper_picture(VesperStore *store, const char *id, uint64_t ticket);
+void vesper_forget_picture(VesperStore *store, uint64_t ticket);
 void vesper_profile(VesperStore *store, uint64_t message);
 void vesper_send(VesperStore *store);
 void vesper_logout(VesperStore *store);

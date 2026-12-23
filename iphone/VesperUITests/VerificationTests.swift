@@ -76,10 +76,24 @@ final class VerificationTests: XCTestCase {
         enter(password)
         answer(switchApps: true)
         XCTAssertTrue(app.buttons["Nearby"].waitForExistence(timeout: 75))
+        let unknown = app.buttons.matching(NSPredicate(format: "label == 'Unknown'"))
+        XCTAssertTrue(unknown.firstMatch.waitForExistence(timeout: 15))
+        XCTAssertEqual(unknown.count, 4)
+        let initialFirst = unknown.firstMatch.identifier
+        capture("picture-unresolved")
+        try await region("show-names")
         XCTAssertTrue(app.buttons["Zoë Moon"].waitForExistence(timeout: 15))
         XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == 'Bea Sea'")).count, 2)
         XCTAssertTrue(app.buttons["Unknown"].exists)
         XCTAssertFalse(app.buttons["unused"].exists)
+        let twins = app.buttons.matching(NSPredicate(format: "label == 'Bea Sea'")).allElementsBoundByIndex
+            .sorted { $0.identifier < $1.identifier }
+        XCTAssertFalse(twins[0].identifier == initialFirst)
+        XCTAssertLessThan(twins[0].frame.midX, twins[1].frame.midX)
+        capture("picture-fallback")
+        try await region("show-pictures")
+        try await checkPicture(twins[0], orange: true)
+        try await checkPicture(twins[1], orange: false)
         capture("verified")
         app.buttons["Nearby"].tap()
         let composer = app.descendants(matching: .any)["composer"]
@@ -134,6 +148,28 @@ final class VerificationTests: XCTestCase {
         XCTAssertEqual(remember.value as? String, "1")
         app.buttons["Cancel"].tap()
         assertEmptyForm()
+    }
+
+    private func checkPicture(_ button: XCUIElement, orange: Bool) async throws {
+        // Compare colors across the whole tile so a changed fallback alone cannot pass.
+        for _ in 0..<12 {
+            let image = try XCTUnwrap(button.screenshot().image.cgImage)
+            var pixels = [UInt8](repeating: 0, count: 32 * 32 * 4)
+            let matches = try pixels.withUnsafeMutableBytes { bytes in
+                let context = try XCTUnwrap(CGContext(
+                    data: bytes.baseAddress, width: 32, height: 32, bitsPerComponent: 8, bytesPerRow: 128,
+                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                ))
+                context.draw(image, in: CGRect(x: 0, y: 0, width: 32, height: 32))
+                return stride(from: 0, to: bytes.count, by: 4).filter { i in
+                    let (r, g, b) = (bytes[i], bytes[i + 1], bytes[i + 2])
+                    return orange ? (r > 220 && g < 125 && b < 65) : (r < 55 && g > 155 && b > 185)
+                }.count
+            }
+            if matches > 100 { return }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        XCTFail("Missing or misplaced friend picture")
     }
 
     private func region(_ command: String) async throws {

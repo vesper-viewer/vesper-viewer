@@ -16,7 +16,7 @@ Cove prompts for a six-digit code only when the server requests one. Enter the c
 
 **Remember this device for 30 days** starts on. If you leave it on, Cove can save [the service’s device trust grant](https://wiki.secondlife.com/wiki/User:Brad_Linden/Login_MFA) with your accepted login in the device-only Keychain. It is scoped to the account, service and device. Reusing the grant never extends its lifetime. A new challenge clears the old grant. Turn the switch off before verifying to decline a new grant. **Sign out** forgets the saved login and device trust.
 
-Tap a speaker’s name in Nearby to view their profile or open an IM. Each conversation keeps its own draft until you send it or sign out. Acknowledgements confirm that the region received a message. The recipient may still be offline. Friends lists online friends first. Each group sorts by full display name, with unresolved friends shown last as **Unknown**. Tap a friend to open their IM.
+Tap a speaker’s name in Nearby to view their profile or open an IM. Each conversation keeps its own draft until you send it or sign out. Acknowledgements confirm that the region received a message. The recipient may still be offline. Friends lists online friends first. Each group sorts by full display name, with unresolved friends shown last as **Unknown**. A visible friend’s picture loads on demand. Their avatar artwork and presence stay visible while waiting or if no picture is available. Tap a friend to open their IM.
 
 If the region supports offline storage, Cove requests stored IMs when Chats opens after sign-in. A cancelled login leaves them on the region. The test region delivers each stored IM only once.
 

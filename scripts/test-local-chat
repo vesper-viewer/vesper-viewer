@@ -142,6 +142,8 @@ def main():
                "-f", engine / "tools/opensim/compose.yaml"]
     if args.friends or args.iphone:
         compose.extend(["-f", engine / "tools/opensim/compose.friends.yaml"])
+    if args.mfa:
+        compose.extend(["-f", engine / "tools/opensim/compose.pictures.yaml"])
     if args.iphone or args.mfa:
         compose.extend(["-f", engine / "tools/opensim/compose.mac.yaml"])
     if args.iphone:
@@ -154,7 +156,7 @@ def main():
         region = output(*compose, "ps", "-q", "region")
         password = secrets.token_hex(16)
         ids = []
-        for name in (("Ada",) if args.mfa else ("Ada", "Ben")):
+        for name in (("Ada", "Bea", "Cal", "Dee") if args.mfa else ("Ada", "Ben")):
             run("docker", "exec", "-i", region, "sh", "-c", "cat > /proc/1/fd/0",
                 data=f"create user {name} Resident {password} {name}@example.invalid\n\n\n")
             log = observe(region, f"Account {name} Resident ")
@@ -163,7 +165,7 @@ def main():
             start_inbox_store(region, *ids)
         if args.mfa:
             from challenge import walkthrough
-            walkthrough(args.mfa[0], Path(args.mfa[1]), password, run_ui, region, check_removals)
+            walkthrough(args.mfa[0], Path(args.mfa[1]), password, run_ui, region, check_removals, ids[1:])
             check_removals(region, "Ada", 5)
             return
         if args.iphone:
