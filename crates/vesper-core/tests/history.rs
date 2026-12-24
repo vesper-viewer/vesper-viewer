@@ -697,3 +697,39 @@ fn a_message_that_could_not_be_saved_can_be_received_again() {
     }
     assert!(!receive(&mut Conversations::default(), 2, "no history"));
 }
+
+#[test]
+fn a_message_is_not_saved_over_a_conversation_that_could_not_load() {
+    let dir = Folder::new();
+    let mut chats = dir.login("proof", 1);
+    for id in 2..=52 {
+        incoming(&mut chats, id, "older");
+    }
+    drop(chats);
+    // The oldest conversation is on the next page, so receiving a message loads it first.
+    let mut chats = dir.login("proof", 1);
+    let file = Connection::open(dir.database()).unwrap();
+    let mark = |source: &str| {
+        let sql = "UPDATE messages SET source=? WHERE id=1";
+        file.execute(sql, [source]).unwrap();
+    };
+    let receive = |chats: &mut Conversations, text: &str| {
+        chats.receive_saved(Some(peer(2)), peer(2), text.into(), 42, Source::Avatar)
+    };
+    mark("unreadable");
+    assert!(!receive(&mut chats, "first") && !chats.saving());
+    assert_eq!(chats.snapshot().unread, 51);
+    let count = "SELECT count(*) FROM messages";
+    let rows: u32 = file.query_row(count, [], |row| row.get(0)).unwrap();
+    assert_eq!(rows, 51);
+
+    mark("avatar");
+    assert!(receive(&mut chats, "first") && receive(&mut chats, "second"));
+    assert!(chats.saving());
+    drop(chats);
+    let mut chats = dir.login("proof", 1);
+    assert_eq!(chats.snapshot().unread, 53);
+    chats.open(Some(peer(2)));
+    let texts = chats.active().unwrap().messages.iter().map(|row| &row.text);
+    assert_eq!(texts.collect::<Vec<_>>(), ["older", "first", "second"]);
+}

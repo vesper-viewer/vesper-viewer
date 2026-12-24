@@ -1032,6 +1032,8 @@ pub(super) extern "C" fn vesper_sign_out(store: &mut Store) -> bool {
     let mut cleared = store.chats.end_session();
     if let Some(session) = &mut store.session {
         session.signed_out = true;
+        // Storage may have recovered in the meantime.
+        session.save_held(&mut store.chats);
         if let Some(hidden) = &mut session.returning {
             cleared &= hidden.chats.end_session();
         }

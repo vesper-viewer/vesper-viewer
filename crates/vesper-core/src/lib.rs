@@ -180,28 +180,36 @@ impl Conversations {
         source: Source,
     ) {
         let index = self.find_or_create(peer);
-        let conversation = &mut self.conversations[index];
-        if conversation.peer.is_some() && sender.is_some() && self.active != Some(index) {
-            conversation.unread += 1;
-            self.unread += 1;
-        }
-        if let Some(peer) = &conversation.peer {
-            conversation.direct |= match source {
-                Source::Avatar => sender.as_ref().is_some_and(|person| person.id == peer.id),
-                Source::Pending => true,
-                _ => false,
-            };
-        }
-        self.last_id += 1;
-        conversation.messages.push(Message {
-            id: self.last_id,
+        let conversation = &self.conversations[index];
+        let new = conversation.peer.is_some() && sender.is_some() && self.active != Some(index);
+        let unread = conversation.unread + usize::from(new);
+        let row = Message {
+            id: self.last_id + 1,
             sender,
             source,
             text,
             timestamp,
             retry: None,
-        });
-        self.history.append(conversation);
+        };
+        self.history.append(conversation, &row, unread);
+        if self.history.optional && !self.saving() {
+            return;
+        }
+        let conversation = &mut self.conversations[index];
+        conversation.unread = unread;
+        self.unread += usize::from(new);
+        if let Some(peer) = &conversation.peer {
+            conversation.direct |= match source {
+                Source::Avatar => row
+                    .sender
+                    .as_ref()
+                    .is_some_and(|person| person.id == peer.id),
+                Source::Pending => true,
+                _ => false,
+            };
+        }
+        self.last_id = row.id;
+        conversation.messages.push(row);
     }
 
     pub fn accepted(&mut self, timestamp: i64) -> Pending {

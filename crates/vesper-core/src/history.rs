@@ -33,7 +33,8 @@ pub(super) struct History {
     pub before: Option<u64>,
     file: Option<(PathBuf, String, Uuid)>,
     ended: bool,
-    optional: bool,
+    /// The change is made only if it can be saved. A failure stops it and leaves history open.
+    pub optional: bool,
 }
 
 struct Place {
@@ -225,6 +226,9 @@ fn place(row: &Row<'_>) -> Result<Place> {
 
 impl History {
     fn run<T>(&mut self, action: impl FnOnce(&mut Connection) -> Result<T>) -> Option<T> {
+        if self.optional && self.warning.is_some() {
+            return None;
+        }
         match action(self.db.as_mut()?) {
             Ok(value) => Some(value),
             Err(_) => {
@@ -247,12 +251,11 @@ impl History {
         })?
     }
 
-    pub fn append(&mut self, chat: &Conversation) {
+    pub fn append(&mut self, chat: &Conversation, row: &Message, unread: usize) {
         let peer = chat.peer.as_ref();
         if self.ended && peer.is_none() {
             return;
         }
-        let row = chat.messages.last().unwrap();
         self.run(|db| {
             let tx = db.transaction()?;
             tx.execute("INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -262,7 +265,7 @@ impl History {
                 tx.execute(
                     "INSERT INTO threads VALUES (?, ?, ?, ?)
                      ON CONFLICT(peer) DO UPDATE SET name=excluded.name, last=excluded.last, unread=excluded.unread",
-                    params![peer.id, peer.name, row.id, chat.unread])?;
+                    params![peer.id, peer.name, row.id, unread])?;
             }
             // Sending moves the draft into the message, so both commit together.
             save_place(&tx, chat)?;
@@ -522,22 +525,15 @@ impl Conversations {
         if self.history.db.is_none() {
             return false;
         }
-        let (count, last_id, unread) = (self.conversations.len(), self.last_id, self.unread);
+        let count = self.conversations.len();
         self.history.warning = None;
         self.history.optional = true;
         self.receive(peer, sender, text, timestamp, source);
         self.history.optional = false;
-        if self.saving() {
-            return true;
+        if !self.saving() {
+            self.conversations.truncate(count);
         }
-        self.conversations.truncate(count);
-        for chat in &mut self.conversations {
-            if chat.messages.pop_if(|row| row.id > last_id).is_some() {
-                chat.unread -= self.unread - unread;
-            }
-        }
-        (self.last_id, self.unread) = (last_id, unread);
-        false
+        self.saving()
     }
 
     /// Returns whether every direct message is deleted.
