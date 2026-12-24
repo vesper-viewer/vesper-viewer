@@ -153,7 +153,7 @@ struct Keychain {
     @discardableResult
     func save(_ credentials: Credentials, avatar: String? = nil, known: SavedSession? = nil, remember: Bool = true,
               trust: DeviceTrust? = nil) throws -> SavedSession? {
-        let session = avatar.map { SavedSession.reached($0, after: try read()?.1.session, known: known) }
+        let session = try avatar.map { SavedSession.reached($0, after: try read()?.1.session, known: known) }
         try write(SavedLogin(password: credentials.password, session: session, remember: remember, trust: trust),
                   for: credentials.username)
         return session

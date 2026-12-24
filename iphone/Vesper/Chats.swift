@@ -410,6 +410,8 @@ final class Chats {
     private func close(_ end: (OpaquePointer) -> Void) async -> String? {
         let entered = isOpen && snapshot?.connection?.region != nil
         end(store)
+        // Signing out can take in the last event, which leaves nothing for a poll to report.
+        refresh()
         needsCode = false
         while isOpen { await poll() }
         return entered ? snapshot?.connection?.warning : nil

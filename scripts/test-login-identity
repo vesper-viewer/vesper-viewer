@@ -7,9 +7,16 @@ trap 'rm -rf "$out"' EXIT
 xcrun swiftc -swift-version 6 iphone/Vesper/Keychain.swift scripts/CheckTrust.swift -o "$out/check-trust"
 "$out/check-trust"
 target=${CARGO_TARGET_DIR:-target}
-cargo build --locked -p vesper-ios --features ios-login-proof --target-dir "$target"
+cargo build --locked -p vesper-ios --features ios-login-proof,preview --target-dir "$target"
 xcrun swiftc -swift-version 6 -D COVE_DEVICE -Xcc -DCOVE_IDENTITY_TEST \
   -import-objc-header iphone/Vesper/Bridge.h iphone/Vesper/LoginIdentifier.swift \
   iphone/Vesper/SignIn.swift scripts/CheckLogin.swift "$target/debug/libvesper_ios.a" \
   -lsqlite3 -framework Security -framework SystemConfiguration -o "$out/check-login"
 "$out/check-login"
+# The device build leaves out the simulator samples. The bridge still offers only the local login.
+xcrun swiftc -swift-version 6 -D COVE_DEVICE -Xcc -DCOVE_PROOF \
+  -import-objc-header iphone/Vesper/Bridge.h iphone/Vesper/Chats.swift iphone/Vesper/Keychain.swift \
+  iphone/Vesper/SignIn.swift iphone/Vesper/ThumbnailDecoder.swift scripts/CheckSignOut.swift \
+  "$target/debug/libvesper_ios.a" -lsqlite3 -framework Security -framework SystemConfiguration \
+  -o "$out/check-sign-out"
+"$out/check-sign-out"
