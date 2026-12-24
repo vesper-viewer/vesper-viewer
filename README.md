@@ -65,7 +65,7 @@ xcodebuild -project iphone/Vesper.xcodeproj -scheme Vesper -configuration Debug 
   -destination 'generic/platform=iOS Simulator' -derivedDataPath target/xcode build
 ```
 
-Follow the [simulator walkthrough](.agents/skills/verify-viewer/features/iphone.md) to run the app and inspect the screens. The [local chat walkthrough](.agents/skills/verify-viewer/features/local-chat.md) creates two disposable accounts. The [verification code walkthrough](.agents/skills/verify-viewer/features/verification-code.md) uses a fresh simulator to check HTTPS and two-factor sign-in.
+For verification, follow the [Mac walkthrough](.agents/skills/verify-viewer/features/iphone.md) in a fresh checkout. `scripts/walkthrough full` runs the UI tests, checks Debug and Release launches, then exercises [local chat](.agents/skills/verify-viewer/features/local-chat.md) and [verification codes](.agents/skills/verify-viewer/features/verification-code.md) on the same disposable simulator. Use `scripts/walkthrough device` for unsigned iPhone builds and `scripts/walkthrough offline` for Swift and Rust checks.
 
 ## License
 

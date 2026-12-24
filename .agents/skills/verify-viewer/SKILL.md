@@ -15,12 +15,14 @@ Run `cargo metadata --locked --no-deps --format-version 1`. Check that `vesper-c
 
 ## Drive
 
-Follow the [feature map](features/README.md). Run `scripts/check` and `cargo test --workspace --all-features --locked`. For app or bridge changes, run the iPhone, local chat and verification code walkthroughs too.
+Follow the [feature map](features/README.md). Run `scripts/check` and `cargo test --workspace --all-features --locked`. For app or bridge changes, run the [Mac walkthrough](features/iphone.md) in each mode. Use one foreground session per mode. On Linux, run both [local chat checks](features/local-chat.md) separately to cover the ignored integration tests.
+
+For walkthrough changes, run `python3 -B -m unittest discover -s scripts/tests -v` on a host with free loopback ports 9000 and 9443. These tests use stand-ins for the Mac tools. Repeat all three modes on a Mac.
 
 ## Evidence
 
-Save the revision, working tree status, commands, exit codes and observed artifacts under `target/verification/`. Attach the relevant results to the pull request.
+Save the revision, working tree status, commands, exit codes and observed artifacts under `target/verification/`. Summarize results on the pull request. Keep logs, screenshots, recordings and test bundles private.
 
 ## Cleanup
 
-Shut down and delete only the simulator created for the walkthrough. Keep the evidence until handoff. Do not clean a shared target directory.
+Check the walkthrough's cleanup record before discarding its checkout. Keep private evidence until handoff. Never clean a shared target directory.
