@@ -9,6 +9,8 @@ use std::{
 use uuid::Uuid;
 use vesper_core::{Conversations, Friend, Person, Source};
 
+const SESSION: Uuid = Uuid::from_u128(77);
+
 struct Folder(PathBuf);
 
 impl Folder {
@@ -24,8 +26,12 @@ impl Folder {
     }
 
     fn login(&self, service: &str, account: u128) -> Conversations {
+        self.login_with(service, account, SESSION)
+    }
+
+    fn login_with(&self, service: &str, account: u128, session: Uuid) -> Conversations {
         let mut chats = Conversations::default();
-        chats.restore(&self.0, service, Uuid::from_u128(account));
+        chats.restore(&self.0, service, Uuid::from_u128(account), session);
         assert!(chats.snapshot().history_warning.is_none());
         chats
     }
@@ -93,7 +99,7 @@ fn private_per_owner_service_and_peer_even_with_matching_labels() {
     assert_eq!(rows.len(), 2);
     assert!(rows[0].id < rows[1].id);
     assert!(rows.iter().all(|m| m.text == "first" && m.timestamp == 42));
-    restored.restore(&dir.0, "proof", Uuid::from_u128(1));
+    restored.restore(&dir.0, "proof", Uuid::from_u128(1), SESSION);
     assert_eq!(restored.active().unwrap().messages.len(), 2);
     assert_eq!(dir.login("proof", 1).snapshot().unread, 1);
     restored.clear_history();
@@ -204,7 +210,7 @@ fn failures_are_visible_and_never_replace_history() {
     );
     fs::write(&path, b"unreadable").unwrap();
     let mut chats = Conversations::default();
-    chats.restore(&dir.0, "proof", Uuid::from_u128(1));
+    chats.restore(&dir.0, "proof", Uuid::from_u128(1), SESSION);
     assert!(chats.snapshot().history_warning.is_some());
     incoming(&mut chats, 2, "temporary");
     assert_eq!(fs::read(&path).unwrap(), b"unreadable");
@@ -220,7 +226,7 @@ fn a_misplaced_database_is_never_opened_as_another_avatar() {
     let other = dir.0.join(format!("proof-{}.sqlite", Uuid::from_u128(3)));
     fs::copy(&original, &other).unwrap();
     let mut wrong = Conversations::default();
-    wrong.restore(&dir.0, "proof", Uuid::from_u128(3));
+    wrong.restore(&dir.0, "proof", Uuid::from_u128(3), SESSION);
     assert!(wrong.snapshot().history_warning.is_some());
     assert!(wrong.snapshot().recent.is_empty());
     incoming(&mut wrong, 2, "temporary");
@@ -233,7 +239,12 @@ fn first_open_recovers_after_running_out_of_space() {
     const FOLDER: &str = "VESPER_LIMITED_TEST_FOLDER";
     if let Some(folder) = std::env::var_os(FOLDER) {
         let mut chats = Conversations::default();
-        chats.restore(std::path::Path::new(&folder), "proof", Uuid::from_u128(1));
+        chats.restore(
+            std::path::Path::new(&folder),
+            "proof",
+            Uuid::from_u128(1),
+            SESSION,
+        );
         assert!(chats.snapshot().history_warning.is_some());
         return;
     }
@@ -390,6 +401,75 @@ fn a_send_cut_off_in_nearby_returns_once_and_unconfirmed() {
     assert!(chats.snapshot().history_warning.is_none());
 }
 
+const PRIVATE: [&str; 6] = [
+    "nearby draft",
+    "nearby line",
+    "private draft",
+    "nearby late",
+    "private late",
+    "private unsaved",
+];
+
+fn assert_only_direct_messages(dir: &Folder, mut chats: Conversations) {
+    assert!(chats.active().is_none());
+    chats.open(None);
+    let nearby = chats.active().unwrap();
+    assert!(nearby.messages.is_empty() && nearby.draft.is_empty());
+    chats.open(Some(peer(2)));
+    let chat = chats.active().unwrap();
+    assert_eq!(chat.messages[0].text, "kept");
+    assert!(chat.draft.is_empty() && chat.reading.is_none());
+    let bytes = fs::read(dir.database()).unwrap();
+    for gone in PRIVATE {
+        let found = bytes.windows(gone.len()).any(|s| s == gone.as_bytes());
+        assert!(!found, "{gone}");
+    }
+}
+
+#[test]
+fn a_signed_out_session_never_returns_even_when_it_could_not_be_deleted() {
+    #[derive(Debug, PartialEq)]
+    enum Cut {
+        AfterFailedEdit,
+        Locked,
+        BeforeDeletion,
+    }
+    for cut in [Cut::AfterFailedEdit, Cut::Locked, Cut::BeforeDeletion] {
+        let dir = Folder::new();
+        let mut chats = dir.login("proof", 1);
+        for text in ["kept", "newer"] {
+            incoming(&mut chats, 2, text);
+        }
+        chats.receive(None, peer(2), "nearby line".into(), 1, Source::Avatar);
+        chats.open(None);
+        chats.edit("nearby draft".into());
+        chats.open(Some(peer(2)));
+        chats.edit("private draft".into());
+        let first = chats.active().unwrap().messages[0].id;
+        chats.reading(Some(first));
+        assert!(chats.saving());
+
+        let lock = Connection::open(dir.database()).unwrap();
+        if cut != Cut::BeforeDeletion {
+            lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+        }
+        if cut == Cut::AfterFailedEdit {
+            chats.edit("private unsaved".into());
+            assert!(!chats.saving());
+            lock.execute_batch("ROLLBACK").unwrap();
+        }
+        // The failure is reported, unless storage recovered in time to finish the job.
+        if cut != Cut::BeforeDeletion {
+            assert_eq!(chats.end_session(), cut == Cut::AfterFailedEdit);
+        }
+        drop((chats, lock));
+        let next = dir.login_with("proof", 1, Uuid::from_u128(78));
+        assert_only_direct_messages(&dir, next);
+        // Not even for the login that was signed out.
+        assert_only_direct_messages(&dir, dir.login("proof", 1));
+    }
+}
+
 #[test]
 fn sign_out_removes_the_interrupted_session_but_keeps_direct_messages() {
     let dir = Folder::new();
@@ -400,30 +480,14 @@ fn sign_out_removes_the_interrupted_session_but_keeps_direct_messages() {
     chats.receive(None, peer(2), "nearby line".into(), 1, Source::Avatar);
     chats.open(Some(peer(2)));
     chats.edit("private draft".into());
-    chats.end_session();
+    assert!(chats.end_session());
     chats.receive(None, peer(2), "nearby late".into(), 1, Source::Avatar);
     chats.edit("private late".into());
     incoming(&mut chats, 2, "late");
     drop(chats);
-    let bytes = fs::read(dir.database()).unwrap();
-    for gone in [
-        "nearby draft",
-        "nearby line",
-        "private draft",
-        "nearby late",
-        "private late",
-    ] {
-        assert!(
-            !bytes.windows(gone.len()).any(|s| s == gone.as_bytes()),
-            "{gone}"
-        );
-    }
-    let mut chats = dir.login("proof", 1);
-    assert!(chats.active().is_none());
+    let chats = dir.login("proof", 1);
     assert_eq!(chats.snapshot().recent[0].last.text, "late");
-    chats.open(Some(peer(2)));
-    assert_eq!(chats.active().unwrap().messages[0].text, "kept");
-    assert!(chats.active().unwrap().draft.is_empty());
+    assert_only_direct_messages(&dir, chats);
 }
 
 #[test]
@@ -483,7 +547,7 @@ fn existing_history_upgrades_in_place() {
     let lock = Connection::open(&path).unwrap();
     lock.execute_batch("BEGIN EXCLUSIVE").unwrap();
     let mut blocked = Conversations::default();
-    blocked.restore(&dir.0, "proof", Uuid::from_u128(1));
+    blocked.restore(&dir.0, "proof", Uuid::from_u128(1), SESSION);
     assert!(blocked.snapshot().history_warning.is_some());
     lock.execute_batch("ROLLBACK").unwrap();
     drop(lock);
@@ -509,7 +573,7 @@ fn history_from_a_newer_version_is_left_alone() {
     let path = first_version(&dir, 3);
     let before = fs::read(&path).unwrap();
     let mut chats = Conversations::default();
-    chats.restore(&dir.0, "proof", Uuid::from_u128(1));
+    chats.restore(&dir.0, "proof", Uuid::from_u128(1), SESSION);
     assert!(chats.snapshot().history_warning.is_some());
     assert!(chats.snapshot().recent.is_empty());
     assert_eq!(fs::read(&path).unwrap(), before);

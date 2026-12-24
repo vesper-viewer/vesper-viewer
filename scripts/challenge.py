@@ -5,6 +5,7 @@ import http.client
 import http.server
 import json
 import secrets
+import sqlite3
 import ssl
 import subprocess
 import tempfile
@@ -145,7 +146,18 @@ class Challenge(http.server.BaseHTTPRequestHandler):
             self.respond(f"<llsd><map><key>agents</key><array>{rows}</array></map></llsd>".encode())
             return
         if self.path == "/end-session" and self.server.answers in (6, 7):
+            self.server.unavailable = self.server.answers == 7
             self.server.end_session()
+            self.send_response(204)
+            self.end_headers()
+            return
+        if self.path in ("/unavailable", "/lock-history", "/unlock-history"):
+            if self.path == "/unavailable":
+                self.server.unavailable = True
+            elif self.path == "/lock-history":
+                self.server.lock_history()
+            else:
+                self.server.history.close()
             self.send_response(204)
             self.end_headers()
             return
@@ -153,7 +165,7 @@ class Challenge(http.server.BaseHTTPRequestHandler):
             self.send_error(404)
             return
         subprocess.run(["docker", "pause", self.server.region], check=True)
-        self.server.paused = True
+        self.server.paused = self.server.unavailable = True
         self.send_response(204)
         self.end_headers()
 
@@ -184,8 +196,8 @@ class Challenge(http.server.BaseHTTPRequestHandler):
             return
         if remembered != self.server.expected_grant:
             raise ValueError("Unexpected device trust")
-        if not token and self.server.answers in self.server.outages:
-            self.server.outages.remove(self.server.answers)
+        if not token and self.server.unavailable:
+            self.server.unavailable = False
             self.server.events.append("unavailable")
             self.send_error(503)
             return
@@ -250,13 +262,19 @@ class Server(http.server.ThreadingHTTPServer):
         self.trusted = trusted
         self.connections = self.requests = self.answers = 0
         self.events = []
-        self.outages = {4, 7}
+        self.unavailable = False
         self.expected_grant = ""
         self.failed = False
 
     def end_session(self):
         subprocess.run(["docker", "exec", "-i", self.region, "sh", "-c",
                         "cat > /proc/1/fd/0"], input=b"kick user Ada Resident\n", check=True)
+
+    def lock_history(self):
+        containers = Path.home() / "Library/Developer/CoreSimulator/Devices" / self.device / "data/Containers/Data"
+        file, = containers.glob("Application/*/Library/Application Support/DirectMessages/proofTLS-*.sqlite")
+        self.history = sqlite3.connect(file, isolation_level=None, check_same_thread=False)
+        self.history.execute("BEGIN IMMEDIATE")
 
     def resume(self):
         if self.paused:
@@ -293,6 +311,7 @@ def walkthrough(device, directory, password, run_ui, region, check_removals, pee
                               (valid, "testChallenge", "Challenge")]:
         with Server(tls, tls is valid, region) as server:
             server.check_removals = check_removals
+            server.device = device
             server.friends = {first: "Bea Sea", second: "Bea Sea", missing: "Zoë Moon", str(uuid.uuid4()): None}
             server.pictures = pictures
             server.recent = first
@@ -321,8 +340,8 @@ def walkthrough(device, directory, password, run_ui, region, check_removals, pee
             else:
                 expected = ["challenge", "challenge", "reject", "challenge", "repeat",
                             "challenge", "accept", "challenge", "accept",
-                            "unavailable", "challenge", "reject", "challenge", "accept",
-                            "challenge", "accept", "unavailable", "reuse", "switch", "reuse",
+                            "unavailable", "challenge", "unavailable", "challenge", "reject",
+                            "unavailable", "challenge", "accept", "challenge", "accept", "unavailable", "reuse", "switch", "reuse",
                             "challenge", "challenge", "challenge"]
                 assert server.show.is_set() and server.sent == set(pictures) and server.missing
                 assert server.downloaded == set(thumbnails)

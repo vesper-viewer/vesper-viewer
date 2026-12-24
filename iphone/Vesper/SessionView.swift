@@ -21,8 +21,8 @@ enum LoginService {
         }
     }
 
-    func resume(_ store: OpaquePointer, _ directory: String, _ avatar: String) -> Bool {
-        vesper_resume_ios(store, directory, avatar)
+    func resume(_ store: OpaquePointer, _ directory: String, _ saved: SavedSession) -> Bool {
+        vesper_resume_ios(store, directory, saved.avatar, saved.id.uuidString)
     }
     #else
     case local(https: Bool)
@@ -43,9 +43,9 @@ enum LoginService {
         }
     }
 
-    func resume(_ store: OpaquePointer, _ directory: String, _ avatar: String) -> Bool {
+    func resume(_ store: OpaquePointer, _ directory: String, _ saved: SavedSession) -> Bool {
         switch self {
-        case .local(let https): vesper_resume(store, directory, avatar, https)
+        case .local(let https): vesper_resume(store, directory, saved.avatar, saved.id.uuidString, https)
         }
     }
     #endif
@@ -87,9 +87,9 @@ private final class ChatSession {
     }
 
     /// Show the chats this login last reached while it connects.
-    func resume(_ avatar: String) -> SignIn.Logout? {
+    func resume(_ saved: SavedSession) -> SignIn.Logout? {
         let chats = Chats()
-        guard chats.resume(avatar, service: service) else { return nil }
+        guard chats.resume(saved, service: service) else { return nil }
         self.chats = chats
         return close(chats, returningTo: nil)
     }

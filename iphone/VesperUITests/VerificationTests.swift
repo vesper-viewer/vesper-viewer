@@ -141,11 +141,15 @@ final class VerificationTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["You, Keep this draft"].exists)
         capture("interrupted")
         switchApps()
+        waitForCode()
+        try await reopenOffline("challenge-reopened")
+        app.buttons["Log in"].tap()
         answer()
         XCTAssertTrue(refused.waitForExistence(timeout: 75))
         XCTAssertFalse(composer.exists)
         XCTAssertTrue(app.buttons["Forget saved login"].exists)
         capture("reconnect-refused")
+        try await reopenOffline("refusal-reopened")
         let field = app.secureTextFields["Password"]
         field.tap()
         field.typeText(password + "\n")
@@ -196,9 +200,13 @@ final class VerificationTests: XCTestCase {
         app.buttons[otherID].tap()
         XCTAssertTrue(app.staticTexts["No messages yet"].waitForExistence(timeout: 5))
         capture("history-same-name")
+        try await region("lock-history")
         app.buttons["Sign out"].tap()
         assertSavedForm()
+        let undeleted = NSPredicate(format: "label CONTAINS 'Couldn’t delete this session’s drafts'")
+        XCTAssertTrue(app.staticTexts.matching(undeleted).firstMatch.exists)
         capture("verified-signed-out")
+        try await region("unlock-history")
         app.terminate()
         app.launch()
         assertSavedForm()
@@ -215,6 +223,14 @@ final class VerificationTests: XCTestCase {
         XCTAssertTrue(restored.waitForExistence(timeout: 75))
         XCTAssertFalse(code.exists)
         capture("one-tap-trusted")
+        restored.tap()
+        checkBubble("Private test", "Received by region")
+        XCTAssertNotEqual(composer.value as? String, "Another IM")
+        capture("signed-out-im")
+        app.buttons["Nearby"].tap()
+        XCTAssertNotEqual(composer.value as? String, "After loss, still here")
+        XCTAssertFalse(app.staticTexts["You, Keep this draft"].exists)
+        capture("signed-out-nearby")
         app.buttons["Sign out"].tap()
         assertSavedForm()
         for name in ["one-tap-challenged", "one-tap-untrusted"] {
@@ -305,6 +321,18 @@ final class VerificationTests: XCTestCase {
         let url = URL(string: "https://127.0.0.1:9443/\(command)")!
         let (_, response) = try await URLSession.shared.data(from: url)
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+    }
+
+    /// Until the service accepts the login again, a cold launch shows no chats even without a connection.
+    private func reopenOffline(_ name: String) async throws {
+        try await region("unavailable")
+        app.terminate()
+        app.launch()
+        let failure = app.staticTexts["Couldn’t connect. Check the local server and its certificate."]
+        XCTAssertTrue(failure.waitForExistence(timeout: 75))
+        assertSavedForm()
+        XCTAssertFalse(app.descendants(matching: .any)["composer"].exists)
+        capture(name)
     }
 
     private func endSession() async throws {

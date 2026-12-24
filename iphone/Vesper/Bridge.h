@@ -16,21 +16,23 @@ void vesper_more_chats(VesperStore *store);
 void vesper_close(VesperStore *store);
 void vesper_nearby(VesperStore *store);
 void vesper_im(VesperStore *store, const char *id, const char *name);
-void vesper_edit(VesperStore *store, const uint8_t *bytes, size_t length);
+// False once saving has failed. The snapshot then holds a warning. Also for reading.
+bool vesper_edit(VesperStore *store, const uint8_t *bytes, size_t length);
 // The last message in view, or zero to follow the newest.
-void vesper_reading(VesperStore *store, uint64_t message);
+bool vesper_reading(VesperStore *store, uint64_t message);
 #if defined(COVE_DEVICE)
 bool vesper_login_ios(VesperStore *store, const char *username, const char *password, const uint8_t id0[16], const char *remembered, bool reconnect);
-bool vesper_resume_ios(VesperStore *store, const char *directory, const char *avatar);
+bool vesper_resume_ios(VesperStore *store, const char *directory, const char *avatar, const char *session);
 #elif defined(COVE_PROOF)
 bool vesper_login(VesperStore *store, const char *username, const char *password, bool https, const char *remembered, bool reconnect);
-bool vesper_resume(VesperStore *store, const char *directory, const char *avatar, bool https);
+bool vesper_resume(VesperStore *store, const char *directory, const char *avatar, const char *session, bool https);
 #endif
 #if defined(COVE_PROOF) || defined(COVE_DEVICE)
 int64_t vesper_take_trust(VesperStore *store, uint8_t *output, size_t capacity);
 bool vesper_needs_code(const VesperStore *store);
 bool vesper_verify(VesperStore *store, const char *code);
-void vesper_start_inbox(VesperStore *store, const char *directory);
+// The session ID saved with the login. Another ID deletes the drafts, Nearby and places on disk.
+void vesper_start_inbox(VesperStore *store, const char *directory, const char *session);
 void vesper_clear_history(VesperStore *store);
 bool vesper_poll(VesperStore *store);
 // Borrowed until the next store call. Copy the bytes before releasing the ticket.
@@ -45,7 +47,8 @@ void vesper_profile(VesperStore *store, uint64_t message);
 void vesper_send(VesperStore *store);
 void vesper_retry(VesperStore *store, uint64_t ticket);
 void vesper_logout(VesperStore *store);
-void vesper_sign_out(VesperStore *store);
+// False if drafts or Nearby are still on disk. No later session can restore them.
+bool vesper_sign_out(VesperStore *store);
 #endif
 #ifdef COVE_IDENTITY_TEST
 bool vesper_check_id0(const uint8_t id0[16], const char *expected_hex);

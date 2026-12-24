@@ -2,7 +2,10 @@
 
 use super::{Conversation, Conversations, Message, Person, Source};
 use rusqlite::{Connection, Error, OptionalExtension, Result, Row, TransactionBehavior, params};
-use std::{path::Path, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use uuid::Uuid;
 
 pub(super) const PAGE: usize = 50;
@@ -15,8 +18,9 @@ const HISTORY: &str = "
                           source TEXT NOT NULL, body TEXT NOT NULL, stamp INTEGER NOT NULL);
     CREATE INDEX timeline ON messages(peer, id);";
 
-// Where an interrupted session left off. An empty peer means Nearby, here and in messages.
+// Where the account's session left off. An empty peer means Nearby, here and in messages.
 const PLACES: &str = "
+    ALTER TABLE account ADD COLUMN session TEXT;
     CREATE TABLE places(peer TEXT PRIMARY KEY, name TEXT NOT NULL, draft TEXT NOT NULL,
                         reading INTEGER, open INTEGER NOT NULL);
     UPDATE account SET version=2;";
@@ -26,6 +30,7 @@ pub(super) struct History {
     db: Option<Connection>,
     pub warning: Option<&'static str>,
     pub before: Option<u64>,
+    file: Option<(PathBuf, String, Uuid)>,
     ended: bool,
 }
 
@@ -47,8 +52,11 @@ fn person(id: String, name: String) -> Result<Person> {
     Ok(Person { id, name })
 }
 
-fn open(directory: &Path, service: &str, owner: Uuid) -> Result<Connection> {
+/// Drafts, Nearby and places outlive only the session that wrote them. Opening for another
+/// session, or none, deletes them.
+fn open(directory: &Path, service: &str, owner: Uuid, session: Option<Uuid>) -> Result<Connection> {
     if owner.is_nil()
+        || session.is_some_and(|id| id.is_nil())
         || service.is_empty()
         || !directory.is_absolute()
         || !service.chars().all(char::is_alphanumeric)
@@ -87,6 +95,14 @@ fn open(directory: &Path, service: &str, owner: Uuid) -> Result<Connection> {
         1 => tx.execute_batch(PLACES)?,
         2 => {}
         _ => return Err(Error::InvalidQuery),
+    }
+    let session = session.map(|id| id.to_string());
+    let previous: Option<String> =
+        tx.query_row("SELECT session FROM account", [], |row| row.get(0))?;
+    if session.is_none() || session != previous {
+        tx.execute("DELETE FROM places", [])?;
+        tx.execute("DELETE FROM messages WHERE peer=''", [])?;
+        tx.execute("UPDATE account SET session=?", [session])?;
     }
     tx.commit()?;
     Ok(db)
@@ -292,16 +308,18 @@ impl History {
 
 impl Conversations {
     /// Call once the service has confirmed the avatar and the app accepts the login.
-    pub fn restore(&mut self, directory: &Path, service: &str, owner: Uuid) {
+    /// Keep the session ID with the saved login and drop it at sign-out.
+    pub fn restore(&mut self, directory: &Path, service: &str, owner: Uuid, session: Uuid) {
         if self.history.db.is_some() || self.history.warning.is_some() {
             return;
         }
-        let Ok(db) = open(directory, service, owner) else {
+        let Ok(db) = open(directory, service, owner, Some(session)) else {
             self.history.warning =
                 Some("Can’t open DM history. New messages won’t be saved. Sign in again to retry.");
             return;
         };
         self.history.db = Some(db);
+        self.history.file = Some((directory.into(), service.into(), owner));
         if let Some((last, unread)) = self.history.run(|db| {
             db.query_row(
                 "SELECT (SELECT coalesce(max(id),0) FROM messages), coalesce(sum(unread),0) FROM threads",
@@ -361,15 +379,16 @@ impl Conversations {
         }
     }
 
-    /// Explicit sign-out ends the interrupted session but keeps direct messages.
-    pub fn end_session(&mut self) {
-        self.history.run(|db| {
-            let tx = db.transaction()?;
-            tx.execute("DELETE FROM places", [])?;
-            tx.execute("DELETE FROM messages WHERE peer=''", [])?;
-            tx.commit()
-        });
+    /// Explicit sign-out keeps only direct messages. Returns whether the rest is off this device.
+    pub fn end_session(&mut self) -> bool {
         self.history.ended = true;
+        // An earlier failure can have closed the connection with drafts still on disk.
+        self.history
+            .file
+            .as_ref()
+            .is_none_or(|(directory, service, owner)| {
+                open(directory, service, *owner, None).is_ok()
+            })
     }
 
     pub fn more_chats(&mut self) {

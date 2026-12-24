@@ -372,6 +372,11 @@ impl Conversations {
         }
     }
 
+    /// False once a failure has put a warning in the snapshot.
+    pub fn saving(&self) -> bool {
+        self.history.warning.is_none()
+    }
+
     pub fn snapshot(&self) -> Snapshot<'_> {
         let mut recent: Vec<_> = self
             .conversations

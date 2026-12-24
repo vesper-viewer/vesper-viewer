@@ -30,19 +30,23 @@ If the region supports offline storage, Cove requests stored IMs when Chats open
 
 You stay signed in until you sign out or the service refuses the saved login. Cove reopens where you left off, with the same conversation, draft and place in the messages, even if iOS closed it in the background. Your chats appear before the connection is ready. While **Reconnecting…** shows, you can read and write but not send.
 
-If the connection drops, Cove tries the saved login, then again when you return to the app or the network comes back. Tap **Reconnect** to try sooner. If the service needs a verification code or refuses your login details, Cove hides your chats and asks you. If the region ends the session, or the service declines the login without saying why, your chats stay open and Cove stays disconnected until you tap **Reconnect** or reopen the app.
+If the connection drops, Cove tries the saved login, then again when you return to the app or the network comes back. Tap **Reconnect** to try sooner. If the service needs a verification code or refuses your login details, Cove hides your chats until a login succeeds, even after a relaunch. If the region ends the session, or the service declines the login without saying why, your chats stay open and Cove stays disconnected until you tap **Reconnect** or reopen the app.
 
 Cove keeps sent and received direct messages on this iPhone until you clear them. Sign out to hide them. Sign back in to the same account to see your recent conversations and unread messages. Open a DM from Chats, Friends or a speaker in Nearby. Tap **Earlier messages** for older history or **More conversations** for older chats. A send interrupted before confirmation returns as unconfirmed. Cove never resends it automatically.
 
 To delete this account’s DMs from this iPhone, tap the trash button in Chats and confirm **Clear history**. Other accounts keep their history. This doesn’t delete messages on a server or someone else’s device. Nearby messages and drafts stay.
 
-Cove also keeps your drafts, the open conversation and your Nearby messages so it can reopen where you left off. Signing out deletes them and keeps your DMs.
+Cove also keeps your drafts, the open conversation and your Nearby messages so it can reopen where you left off. Signing out deletes them and keeps your DMs. If Cove can’t delete them, it tells you, keeps them hidden and deletes them at your next login to that account. Logging in to a different account also ends them.
 
 The app stores chats in a protected folder excluded from backup and sync, separate for each service and authenticated avatar. If Cove can’t open or update history, it warns you. Messages received or sent while saving is unavailable may be lost when you sign out or quit. Check available storage and sign in again to retry.
 
 Vesper saves an accepted login in the iPhone Keychain and signs in automatically on relaunch. **Sign out** disconnects and keeps the saved login. Vesper then stays offline, even after a relaunch, until you tap **Log in**. The login screen shows the saved username, so you don’t need to retype your password. To use another account, replace the username and enter its password. A successful login replaces the saved one and turns automatic sign-in back on. Second Life and the simulator tests use separate Keychain items. Only that iPhone can read the item while unlocked. A failed attempt saves nothing. If you cancel and the service accepts the login later, Vesper closes that session. A failed or cancelled attempt after signing out leaves Vesper signed out. To remove the saved login and device trust from this iPhone, tap **Forget saved login** on the login screen. Cancelling a switch to a different account keeps your previous conversations and drafts private until you sign back in as the same avatar.
 
 The Rust library `vesper-core` owns conversations, drafts and unread counts. It also saves them for the next launch. SwiftUI reads snapshots through `vesper-ios` and sends actions back to Rust. IMs and Nearby use one conversation view and composer.
+
+The saved login holds the ID of the session it last reached. `vesper-core` restores drafts, Nearby and places only for that ID and deletes them for any other. Sign-out removes the ID first, so a failed or interrupted deletion can’t bring them back.
+
+History files upgrade in place to version 2 and can’t go back. An earlier build warns that it can’t open one and doesn’t save the messages it receives or sends. The direct messages already in the file return with the newer build.
 
 ## Development
 

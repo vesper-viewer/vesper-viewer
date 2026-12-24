@@ -174,6 +174,10 @@ fn receive(chats: &mut Conversations, to: Target, from: Speaker, text: String, t
     chats.receive(peer, sender, text, timestamp, source);
 }
 
+fn id(text: &CStr) -> Option<Uuid> {
+    text.to_str().ok().and_then(|id| Uuid::parse_str(id).ok())
+}
+
 fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -695,25 +699,30 @@ fn replace_session(store: &mut Store, mut session: Session, reconnect: bool) {
     store.session = Some(session);
 }
 
-/// Open the chats of the avatar this saved login last reached, before any connection.
+/// Open the session this saved login last reached, before any connection.
 fn resume(
     store: &mut Store,
     service: &'static str,
     directory: *const c_char,
     avatar: *const c_char,
+    saved: *const c_char,
 ) -> bool {
-    // SAFETY: Swift lends both null-terminated strings until this call returns.
+    // SAFETY: Swift lends all three null-terminated strings until this call returns.
     #[expect(unsafe_code)]
-    let (directory, avatar) = unsafe { (CStr::from_ptr(directory), CStr::from_ptr(avatar)) };
-    let (Ok(directory), Some(owner)) = (
-        directory.to_str(),
-        avatar.to_str().ok().and_then(|id| Uuid::parse_str(id).ok()),
-    ) else {
+    let (directory, avatar, saved) = unsafe {
+        (
+            CStr::from_ptr(directory),
+            CStr::from_ptr(avatar),
+            CStr::from_ptr(saved),
+        )
+    };
+    let (Ok(directory), Some(owner), Some(saved)) = (directory.to_str(), id(avatar), id(saved))
+    else {
         return false;
     };
     let mut chats = Conversations::default();
-    chats.restore(std::path::Path::new(directory), service, owner);
-    if store.session.is_some() || chats.snapshot().history_warning.is_some() {
+    chats.restore(std::path::Path::new(directory), service, owner, saved);
+    if store.session.is_some() || !chats.saving() {
         return false;
     }
     let (client, events) = Client::new();
@@ -732,10 +741,11 @@ pub(super) unsafe extern "C" fn vesper_resume(
     store: &mut Store,
     directory: *const c_char,
     avatar: *const c_char,
+    saved: *const c_char,
     https: bool,
 ) -> bool {
     let service = if https { LOCAL_HTTPS } else { LOCAL };
-    resume(store, service, directory, avatar)
+    resume(store, service, directory, avatar, saved)
 }
 
 #[cfg(feature = "ios-login")]
@@ -745,8 +755,9 @@ pub(super) unsafe extern "C" fn vesper_resume_ios(
     store: &mut Store,
     directory: *const c_char,
     avatar: *const c_char,
+    saved: *const c_char,
 ) -> bool {
-    resume(store, SECOND_LIFE, directory, avatar)
+    resume(store, SECOND_LIFE, directory, avatar, saved)
 }
 
 #[expect(unsafe_code)]
@@ -780,22 +791,32 @@ pub(super) unsafe extern "C" fn vesper_verify(store: &mut Store, code: *const c_
 // Retrieval can remove stored IMs. Region entry alone does not mean Cove accepted the login.
 #[expect(unsafe_code)]
 #[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn vesper_start_inbox(store: &mut Store, directory: *const c_char) {
-    // SAFETY: Swift lends the protected directory path for this call, or an empty string on failure.
-    let path = unsafe { CStr::from_ptr(directory) }
-        .to_str()
-        .unwrap_or_default();
-    start_inbox(store, std::path::Path::new(path));
+pub(super) unsafe extern "C" fn vesper_start_inbox(
+    store: &mut Store,
+    directory: *const c_char,
+    saved: *const c_char,
+) {
+    // SAFETY: Swift lends the saved session ID and the protected directory path for this call,
+    // or an empty path on failure.
+    let (path, saved) = unsafe { (CStr::from_ptr(directory), CStr::from_ptr(saved)) };
+    let path = path.to_str().unwrap_or_default();
+    start_inbox(
+        store,
+        std::path::Path::new(path),
+        id(saved).unwrap_or_default(),
+    );
 }
 
-fn start_inbox(store: &mut Store, directory: &std::path::Path) {
+fn start_inbox(store: &mut Store, directory: &std::path::Path, saved: Uuid) {
     if let Some(session) = &mut store.session
         && !session.cancelled
         && std::mem::take(&mut session.inbox_pending)
     {
         session.returning = None;
         if let Some(owner) = session.avatar {
-            store.chats.restore(directory, session.service, owner);
+            store
+                .chats
+                .restore(directory, session.service, owner, saved);
         }
         let mut deferred = std::mem::take(&mut session.interrupted);
         deferred.extend(session.deferred.take().unwrap_or_default());
@@ -905,18 +926,20 @@ pub(super) extern "C" fn vesper_logout(store: &mut Store) {
     }
 }
 
+/// Returns whether only direct messages remain on this device.
 #[expect(unsafe_code)]
 #[unsafe(no_mangle)]
-pub(super) extern "C" fn vesper_sign_out(store: &mut Store) {
-    store.chats.end_session();
+pub(super) extern "C" fn vesper_sign_out(store: &mut Store) -> bool {
+    let mut cleared = store.chats.end_session();
     if let Some(Session {
         returning: Some(hidden),
         ..
     }) = &mut store.session
     {
-        hidden.chats.end_session();
+        cleared &= hidden.chats.end_session();
     }
     vesper_logout(store);
+    cleared
 }
 
 #[expect(unsafe_code)]
@@ -940,6 +963,9 @@ pub(super) extern "C" fn vesper_profile(store: &mut Store, message: u64) {
         }
     });
 }
+
+#[cfg(test)]
+const SAVED: Uuid = Uuid::from_u128(77);
 
 #[cfg(test)]
 fn test_session(events: Receiver<Event>) -> Session {
@@ -1229,7 +1255,7 @@ fn only_a_committed_account_switch_discards_the_previous_chat() {
                 if matches!(action, Switch::CancelLate) {
                     vesper_logout(&mut store);
                 }
-                start_inbox(&mut store, std::path::Path::new(""));
+                start_inbox(&mut store, std::path::Path::new(""), SAVED);
                 events.send(Event::Closed(CloseReason::LoggedOut)).unwrap();
                 vesper_poll(&mut store);
             }
@@ -1284,10 +1310,19 @@ mod reconnect_tests {
 
         fn resume(&self, owner: Uuid) -> Option<Store> {
             let text = |s: &str| std::ffi::CString::new(s).unwrap();
-            let (directory, avatar) = (text(self.0.to_str().unwrap()), text(&owner.to_string()));
+            let directory = text(self.0.to_str().unwrap());
+            let (avatar, saved) = (text(&owner.to_string()), text(&SAVED.to_string()));
             let mut store = Store::default();
-            unsafe { vesper_resume(&mut store, directory.as_ptr(), avatar.as_ptr(), false) }
-                .then_some(store)
+            unsafe {
+                vesper_resume(
+                    &mut store,
+                    directory.as_ptr(),
+                    avatar.as_ptr(),
+                    saved.as_ptr(),
+                    false,
+                )
+            }
+            .then_some(store)
         }
     }
 
@@ -1344,7 +1379,7 @@ mod reconnect_tests {
         attempt.accept(&mut store, ADA);
         let session = store.session.as_ref().unwrap();
         assert_eq!(session.connection.avatar, Some(ADA.to_string()));
-        start_inbox(&mut store, &folder.0);
+        start_inbox(&mut store, &folder.0, SAVED);
         store.chats.open(None);
         store.chats.edit("unsent".into());
         attempt
@@ -1374,7 +1409,7 @@ mod reconnect_tests {
         vesper_send(&mut store);
         attempt.accept(&mut store, ADA);
         vesper_send(&mut store);
-        start_inbox(&mut store, &folder.0);
+        start_inbox(&mut store, &folder.0, SAVED);
         let chat = store.chats.active().unwrap();
         assert_eq!(chat.draft, "written while reconnecting");
         assert!(chat.messages.is_empty());
@@ -1409,7 +1444,16 @@ mod reconnect_tests {
         let mut store = Store::default();
         let path = std::ffi::CString::new(hidden.to_str().unwrap()).unwrap();
         let avatar = std::ffi::CString::new(ADA.to_string()).unwrap();
-        assert!(!unsafe { vesper_resume(&mut store, path.as_ptr(), avatar.as_ptr(), false) });
+        let saved = std::ffi::CString::new(SAVED.to_string()).unwrap();
+        assert!(!unsafe {
+            vesper_resume(
+                &mut store,
+                path.as_ptr(),
+                avatar.as_ptr(),
+                saved.as_ptr(),
+                false,
+            )
+        });
         assert!(store.session.is_none());
     }
 
@@ -1422,7 +1466,12 @@ mod reconnect_tests {
                 Attempt::start(&mut store, false).fail(&mut store, End::Refused);
                 assert_eq!(draft(&store), None);
             }
-            vesper_sign_out(&mut store);
+            // The history file can't open while its path is gone.
+            let moved = folder.0.with_extension("moved");
+            std::fs::rename(&folder.0, &moved).unwrap();
+            assert!(!vesper_sign_out(&mut store));
+            std::fs::rename(&moved, &folder.0).unwrap();
+            assert!(vesper_sign_out(&mut store));
             drop(store);
             assert_eq!(draft(&folder.resume(ADA).unwrap()), None);
         }
@@ -1595,14 +1644,14 @@ mod inbox_tests {
                 sender.send(Event::Closed(CloseReason::TimedOut)).unwrap();
             }
             vesper_poll(&mut store);
-            start_inbox(&mut store, &folder);
+            start_inbox(&mut store, &folder, SAVED);
             if attempt == 0 {
                 sender.send(Event::Closed(CloseReason::TimedOut)).unwrap();
                 vesper_poll(&mut store);
             }
         }
         let mut restored = Conversations::default();
-        restored.restore(&folder, "proof", owner);
+        restored.restore(&folder, "proof", owner, SAVED);
         std::fs::remove_dir_all(folder).unwrap();
         assert_eq!(restored.snapshot().unread, 2);
         assert_eq!(restored.snapshot().recent[0].last.text, "entry 1");
@@ -1644,8 +1693,8 @@ mod inbox_tests {
             if cancel {
                 vesper_logout(&mut store);
             }
-            start_inbox(&mut store, &folder);
-            start_inbox(&mut store, &folder);
+            start_inbox(&mut store, &folder, SAVED);
+            start_inbox(&mut store, &folder, SAVED);
             assert_eq!(store.chats.snapshot().unread, count);
         }
         std::fs::remove_dir_all(folder).unwrap();

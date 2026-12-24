@@ -105,7 +105,7 @@ unsafe extern "C" fn vesper_im(store: &mut Store, id: *const c_char, name: *cons
 
 #[expect(unsafe_code)]
 #[unsafe(no_mangle)]
-unsafe extern "C" fn vesper_edit(store: &mut Store, text: *const u8, len: usize) {
+unsafe extern "C" fn vesper_edit(store: &mut Store, text: *const u8, len: usize) -> bool {
     // SAFETY: Swift lends a UTF-8 buffer with at least len bytes for this call.
     let bytes = unsafe { std::slice::from_raw_parts(text, len) };
     store
@@ -115,12 +115,14 @@ unsafe extern "C" fn vesper_edit(store: &mut Store, text: *const u8, len: usize)
     if let Some(session) = &mut store.session {
         session.typing(store.chats.active().filter(|chat| !chat.draft.is_empty()));
     }
+    store.chats.saving()
 }
 
 #[expect(unsafe_code)]
 #[unsafe(no_mangle)]
-extern "C" fn vesper_reading(store: &mut Store, message: u64) {
+extern "C" fn vesper_reading(store: &mut Store, message: u64) -> bool {
     store.chats.reading((message != 0).then_some(message));
+    store.chats.saving()
 }
 
 #[cfg(all(feature = "preview", target_abi = "sim"))]

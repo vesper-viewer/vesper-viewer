@@ -8,16 +8,21 @@ struct Credentials {
     var password = ""
 }
 
+struct SavedSession {
+    var avatar = "synthetic avatar"
+    var accepted = true
+}
+
 @MainActor
 final class Keychain {
     struct Locked: Error {}
     var saved: Credentials? = Credentials(username: "Test", password: " synthetic ")
     var signedOut = false
     var locked = false
-    var avatar: String?
-    func load() throws -> (login: Credentials, signedOut: Bool, avatar: String?)? {
+    var session: SavedSession?
+    func load() throws -> (login: Credentials, signedOut: Bool, session: SavedSession?)? {
         if locked { throw Locked() }
-        return saved.map { ($0, signedOut, avatar) }
+        return saved.map { ($0, signedOut, session) }
     }
     func save(_ credentials: Credentials) throws { (saved, signedOut) = (credentials, false) }
     func signOut() throws -> String? {
@@ -112,7 +117,8 @@ struct CheckLogin {
         precondition(!offline.canForget && offline.credentials.username.isEmpty)
         await reopenBeforeConnecting()
         await stayOfflineAfterSignOut()
-        print("Identifier changes, requests, sign-out, one-tap login, forgetting, recovery and offline launch passed.")
+        await hideChatsUntilAccepted()
+        print("Identifier changes, requests, sign-out, one-tap login, forgetting, recovery, offline launch and withheld chats passed.")
     }
 
     struct Refused: Error {}
@@ -180,14 +186,14 @@ struct CheckLogin {
     static func reopenBeforeConnecting() async {
         for end in ["sign out", "cancel", "connect"] {
             let keychain = Keychain()
-            keychain.avatar = "synthetic avatar"
+            keychain.session = SavedSession()
             let fixture = Environment()
             fixture.vendor = UUID()
             fixture.holding = true
             var opened = [String]()
             var closed = 0
-            let signIn = SignIn(keychain: keychain, login: fixture.login, resume: { avatar in
-                opened.append(avatar)
+            let signIn = SignIn(keychain: keychain, login: fixture.login, resume: { session in
+                opened.append(session.avatar)
                 return { _ in closed += 1 }
             }, cancelLogin: { fixture.failures = [Refused()] })
             signIn.isActive = true
@@ -221,7 +227,7 @@ struct CheckLogin {
     static func stayOfflineAfterSignOut() async {
         for link in [SignIn.Link.online, .reconnecting, .interrupted("Lost"), .ended("Removed")] {
             let keychain = Keychain()
-            keychain.avatar = "synthetic avatar"
+            keychain.session = SavedSession()
             let fixture = Environment()
             fixture.vendor = UUID()
             var opened = 0
@@ -274,6 +280,26 @@ struct CheckLogin {
             guard case .signedIn = relaunched.phase else { fatalError("Expected one-tap login") }
             precondition(fixture.requests == 2 && !keychain.signedOut)
         }
+    }
+
+    static func hideChatsUntilAccepted() async {
+        let keychain = Keychain()
+        keychain.session = SavedSession(accepted: false)
+        let fixture = Environment()
+        fixture.vendor = UUID()
+        fixture.failures = [Disconnected(link: .interrupted("Offline"))]
+        let signIn = SignIn(keychain: keychain, login: fixture.login, resume: { _ in
+            fatalError("Opened chats the service has not accepted")
+        })
+        signIn.isActive = true
+        guard case .connecting = signIn.phase else { fatalError("Expected a login") }
+        await finish(signIn)
+        guard case .failed("Offline") = signIn.phase else { fatalError("Expected the login form") }
+        precondition(signIn.canSubmit && signIn.usesSavedPassword)
+        signIn.submit()
+        await finish(signIn)
+        guard case .signedIn = signIn.phase else { fatalError("Expected a login") }
+        precondition(fixture.requests == 1)
     }
 
     static func finish(_ signIn: SignIn) async {

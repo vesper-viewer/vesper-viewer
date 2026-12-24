@@ -171,24 +171,31 @@ final class Chats {
     }
 
     func edit(_ draft: String) {
-        draft.utf8CString.withUnsafeBytes { bytes in
+        let saved = draft.utf8CString.withUnsafeBytes { bytes in
             vesper_edit(store, bytes.bindMemory(to: UInt8.self).baseAddress!, bytes.count - 1)
         }
         snapshot?.active?.draft = draft
         snapshot?.active?.error = nil
+        warn(saved)
     }
 
     func read(to message: UInt64?) {
         guard let active = snapshot?.active, !active.messages.isEmpty else { return }
         let place = message == active.messages.last?.id ? nil : message
         guard place != active.reading else { return }
-        vesper_reading(store, place ?? 0)
+        let saved = vesper_reading(store, place ?? 0)
         snapshot?.active?.reading = place
+        warn(saved)
+    }
+
+    private func warn(_ saved: Bool) {
+        if !saved, snapshot?.historyWarning == nil { refresh() }
     }
 
     #if COVE_PROOF || COVE_DEVICE
     private(set) var needsCode = false
     var remember = true
+    @ObservationIgnored private var saved: SavedSession?
     @ObservationIgnored private var attempt: LoginAttempt?
 
     var isOpen: Bool {
@@ -207,8 +214,9 @@ final class Chats {
         }
     }
 
-    func resume(_ avatar: String, service: LoginService) -> Bool {
-        guard let directory = historyDirectory(), service.resume(store, directory, avatar) else { return false }
+    func resume(_ saved: SavedSession, service: LoginService) -> Bool {
+        guard let directory = historyDirectory(), service.resume(store, directory, saved) else { return false }
+        self.saved = saved
         refresh()
         return true
     }
@@ -225,23 +233,27 @@ final class Chats {
         while let connection = snapshot?.connection {
             if let lost { throw Disconnected(link: lost) }
             if connection.end != nil {
+                try await withhold(credentials, service.keychain, keepingTrust: true)
                 throw LoginFailure(connection.warning ?? "The session ended.")
             }
             if connection.region != nil { return }
             await poll()
             if !needsCode && vesper_needs_code(store) {
-                if attempt.usedTrust {
-                    do {
-                        try service.keychain.invalidate(for: credentials.username)
-                    } catch {
-                        _ = await logout()
-                        throw LoginFailure("Couldn’t clear device trust. Try logging in again.")
-                    }
-                }
+                try await withhold(credentials, service.keychain, keepingTrust: !attempt.usedTrust)
                 needsCode = true
             }
         }
         throw LoginFailure("Couldn’t read the session.")
+    }
+
+    /// The service declined to let this login in as it stands.
+    private func withhold(_ credentials: Credentials, _ keychain: Keychain, keepingTrust: Bool) async throws {
+        do {
+            try keychain.withhold(for: credentials.username, keepingTrust: keepingTrust)
+        } catch {
+            _ = await logout()
+            throw LoginFailure("Couldn’t update your saved login. Try logging in again.")
+        }
     }
 
     func save(_ credentials: Credentials, in keychain: Keychain) throws {
@@ -258,7 +270,7 @@ final class Chats {
         } else if remember && attempt.usedTrust {
             grant = try keychain.options(for: credentials.username, device: attempt.device).1
         }
-        try keychain.save(credentials, avatar: snapshot?.connection?.avatar, remember: remember, trust: grant)
+        saved = try keychain.save(credentials, avatar: snapshot?.connection?.avatar, remember: remember, trust: grant)
     }
 
     func verify(_ code: String) {
@@ -271,7 +283,8 @@ final class Chats {
     }
 
     func startInbox() {
-        vesper_start_inbox(store, historyDirectory() ?? "")
+        // Without a saved session, the next launch has nothing to restore.
+        vesper_start_inbox(store, historyDirectory() ?? "", (saved?.id ?? UUID()).uuidString)
         refresh()
     }
 
@@ -367,7 +380,11 @@ final class Chats {
     }
 
     func signOut() async -> String? {
-        await close(vesper_sign_out)
+        var cleared = true
+        let notice = await close { cleared = vesper_sign_out($0) }
+        if cleared { return notice }
+        return [notice, "Couldn’t delete this session’s drafts and Nearby messages. They stay hidden until Vesper deletes them at your next login to this account."]
+            .compactMap(\.self).joined(separator: "\n")
     }
 
     // A login still under way must finish before its late session can close.
@@ -395,7 +412,8 @@ final class Chats {
 
     convenience init(history avatar: String, empty: Bool) {
         self.init()
-        guard resume(avatar, service: .local(https: false)), !empty, snapshot?.recent.isEmpty == true else { return }
+        let saved = SavedSession(id: UUID(uuidString: avatar)!, avatar: avatar)
+        guard resume(saved, service: .local(https: false)), !empty, snapshot?.recent.isEmpty == true else { return }
         vesper_sample_history(store, Int64(Date.now.timeIntervalSince1970))
         refresh()
     }

@@ -6,6 +6,8 @@ use super::{session::*, *};
 use serde_json::Value;
 use std::time::{Duration, Instant};
 
+const SAVED: &CStr = c"00000000-0000-4000-8000-000000000077";
+
 fn snapshot(store: &mut Store) -> Value {
     vesper_poll(store);
     let data = unsafe { CStr::from_ptr(vesper_snapshot(store)) };
@@ -27,7 +29,7 @@ fn wait(store: &mut Store, check: impl Fn(&Value) -> bool) -> Value {
 fn login(name: &CStr, password: &CStr) -> Store {
     let mut store = begin_login(name, password);
     wait(&mut store, |s| s["connection"]["region"] == "Welcome Area");
-    unsafe { vesper_start_inbox(&mut store, c"/tmp".as_ptr()) };
+    unsafe { vesper_start_inbox(&mut store, c"/tmp".as_ptr(), SAVED.as_ptr()) };
     assert!(snapshot(&mut store)["historyWarning"].is_null());
     store
 }
@@ -48,7 +50,7 @@ fn begin_login(name: &CStr, password: &CStr) -> Store {
 }
 
 fn edit(store: &mut Store, text: &str) {
-    unsafe { vesper_edit(store, text.as_ptr(), text.len()) }
+    assert!(unsafe { vesper_edit(store, text.as_ptr(), text.len()) });
 }
 
 fn im(store: &mut Store, person: &Value) {
@@ -145,7 +147,7 @@ fn logout(store: &mut Store) {
 }
 
 fn sign_out(store: &mut Store) {
-    vesper_sign_out(store);
+    assert!(vesper_sign_out(store));
     wait_for_close(store);
 }
 
@@ -351,7 +353,7 @@ fn friends() {
     wait(&mut cancelled, |s| s["connection"]["region"].is_string());
     wait(&mut ben, |s| s["friends"][0]["online"] == true);
     vesper_logout(&mut cancelled);
-    unsafe { vesper_start_inbox(&mut cancelled, c"/tmp".as_ptr()) }; // A stale view task must also have no effect.
+    unsafe { vesper_start_inbox(&mut cancelled, c"/tmp".as_ptr(), SAVED.as_ptr()) }; // A stale view task must also have no effect.
     wait(&mut cancelled, |s| !s["connection"]["end"].is_null());
     wait_for_removal(peer, 1);
     wait(&mut ben, |s| s["friends"][0]["online"] == false);
@@ -433,8 +435,8 @@ fn friends() {
     assert_eq!(retried["active"]["draft"], "private draft");
     assert_eq!(retried["active"]["messages"], opened["active"]["messages"]);
     wait(&mut ben, |s| s["friends"][0]["online"] == true);
-    unsafe { vesper_start_inbox(&mut ada, c"/tmp".as_ptr()) };
-    unsafe { vesper_start_inbox(&mut ada, c"/tmp".as_ptr()) };
+    unsafe { vesper_start_inbox(&mut ada, c"/tmp".as_ptr(), SAVED.as_ptr()) };
+    unsafe { vesper_start_inbox(&mut ada, c"/tmp".as_ptr(), SAVED.as_ptr()) };
     let resumed = wait(&mut ada, |s| {
         s["active"]["messages"][2]["text"] == "while away"
     });
@@ -458,7 +460,15 @@ fn friends() {
     let id = CString::new(peer["id"].as_str().unwrap()).unwrap();
     let resume = || {
         let mut store = Store::default();
-        assert!(unsafe { vesper_resume(&mut store, c"/tmp".as_ptr(), id.as_ptr(), false) });
+        assert!(unsafe {
+            vesper_resume(
+                &mut store,
+                c"/tmp".as_ptr(),
+                id.as_ptr(),
+                SAVED.as_ptr(),
+                false,
+            )
+        });
         store
     };
     let mut fresh = resume();
@@ -480,7 +490,7 @@ fn friends() {
     edit(&mut fresh, "edited while reconnecting");
     vesper_send(&mut fresh);
     wait(&mut fresh, |s| s["connection"]["region"].is_string());
-    unsafe { vesper_start_inbox(&mut fresh, c"/tmp".as_ptr()) };
+    unsafe { vesper_start_inbox(&mut fresh, c"/tmp".as_ptr(), SAVED.as_ptr()) };
     wait(&mut fresh, |s| s["friends"][0]["person"] == *sender);
     wait(&mut ben, |s| s["friends"][0]["online"] == true);
     edit(&mut ben, "live");
@@ -501,9 +511,15 @@ fn friends() {
         0
     );
     sign_out(&mut fresh);
-    let ended = snapshot(&mut resume());
-    assert!(ended["active"].is_null());
-    assert_eq!(ended["recent"][0]["last"]["text"], "live");
+    let mut ended = resume();
+    let home = snapshot(&mut ended);
+    assert!(home["active"].is_null());
+    assert_eq!(home["recent"][0]["last"]["text"], "live");
+    im(&mut ended, sender);
+    let chat = &snapshot(&mut ended)["active"];
+    assert_eq!(chat["draft"], "");
+    assert!(chat["reading"].is_null());
+    assert_eq!(chat["messages"].as_array().unwrap().len(), 4);
     println!("Cold start restored the open IM and an offline edit. Sign-out removed both.");
     logout(&mut ben);
     println!("Presence changed offline, online, offline, online. No replay on reconnect.");

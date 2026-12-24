@@ -52,7 +52,7 @@ final class SignIn {
     private var closeSession: Logout?
     private let keychain: Keychain
     private let login: Login?
-    private let resume: (@MainActor (String) -> Logout?)?
+    private let resume: (@MainActor (SavedSession) -> Logout?)?
     private let saveLogin: (@MainActor (Credentials) throws -> Void)?
     private let cancelLogin: (@MainActor () -> Void)?
 
@@ -68,7 +68,7 @@ final class SignIn {
     #endif
 
     init(keychain: Keychain, login: @escaping Login,
-         resume: (@MainActor (String) -> Logout?)? = nil,
+         resume: (@MainActor (SavedSession) -> Logout?)? = nil,
          saveLogin: (@MainActor (Credentials) throws -> Void)? = nil,
          cancelLogin: (@MainActor () -> Void)? = nil) {
         self.saveLogin = saveLogin
@@ -116,7 +116,7 @@ final class SignIn {
             offer(saved.login.username)
             if saved.signedOut {
                 phase = .ready
-            } else if let avatar = saved.avatar, let logout = resume?(avatar) {
+            } else if let session = saved.session, session.accepted, let logout = resume?(session) {
                 closeSession = logout
                 phase = .signedIn(warning: nil)
                 reconnect(saved.login)

@@ -19,17 +19,31 @@ struct DeviceTrust: Codable {
     }
 }
 
+/// Where a login left off on this iPhone. Its drafts, Nearby and places can only be restored
+/// with this ID, so signing out ends them even if they can't be deleted yet.
+struct SavedSession: Codable {
+    let id: UUID
+    let avatar: String
+    /// False once the service refuses the login or asks for a code, until it accepts one.
+    var accepted = true
+
+    /// The same avatar continues its session until sign-out.
+    static func reached(_ avatar: String, after previous: Self?) -> Self {
+        guard let previous, previous.avatar == avatar else { return Self(id: UUID(), avatar: avatar) }
+        return Self(id: previous.id, avatar: avatar)
+    }
+}
+
 struct SavedLogin: Codable {
     let password: String
     let remember: Bool
     var trust: DeviceTrust?
-    var signedOut = false
-    /// The avatar this login last reached, which names its chats on this iPhone.
-    let avatar: String?
+    private(set) var signedOut = false
+    var session: SavedSession?
 
-    init(password: String, avatar: String? = nil, remember: Bool = true, trust: DeviceTrust? = nil) {
+    init(password: String, session: SavedSession? = nil, remember: Bool = true, trust: DeviceTrust? = nil) {
         self.password = password
-        self.avatar = avatar
+        self.session = session
         self.remember = remember
         self.trust = remember ? trust : nil
     }
@@ -40,7 +54,12 @@ struct SavedLogin: Codable {
         remember = try values.decode(Bool.self, forKey: .remember)
         trust = try values.decodeIfPresent(DeviceTrust.self, forKey: .trust)
         signedOut = try values.decodeIfPresent(Bool.self, forKey: .signedOut) ?? false
-        avatar = try values.decodeIfPresent(String.self, forKey: .avatar)
+        session = try values.decodeIfPresent(SavedSession.self, forKey: .session)
+    }
+
+    mutating func signOut() {
+        signedOut = true
+        session = nil
     }
 
     func options(owner: String, account: String, device: Data, now: Date) -> (Bool, DeviceTrust?) {
@@ -85,14 +104,20 @@ struct Keychain {
         return (username, try SavedLogin.decode(data))
     }
 
-    func load() throws -> (login: Credentials, signedOut: Bool, avatar: String?)? {
+    private func update(_ account: String, _ change: (inout SavedLogin) -> Void) throws {
+        guard case (let username, var saved)? = try read(), username.utf8.elementsEqual(account.utf8) else { return }
+        change(&saved)
+        try write(saved, for: username)
+    }
+
+    func load() throws -> (login: Credentials, signedOut: Bool, session: SavedSession?)? {
         guard let (username, saved) = try read() else { return nil }
-        return (Credentials(username: username, password: saved.password), saved.signedOut, saved.avatar)
+        return (Credentials(username: username, password: saved.password), saved.signedOut, saved.session)
     }
 
     func signOut() throws -> String? {
         guard case (let username, var saved)? = try read() else { return nil }
-        saved.signedOut = true
+        saved.signOut()
         try write(saved, for: username)
         return username
     }
@@ -105,16 +130,26 @@ struct Keychain {
     }
 
     func invalidate(for account: String) throws {
-        guard case (let username, var saved)? = try read(), username.utf8.elementsEqual(account.utf8),
-              saved.trust != nil else { return }
-        saved.trust = nil
-        try write(saved, for: username)
+        try update(account) { $0.trust = nil }
     }
 
+    /// Keep this login's chats closed on this iPhone until the service accepts it again.
+    func withhold(for account: String, keepingTrust: Bool) throws {
+        try update(account) {
+            $0.session?.accepted = false
+            if !keepingTrust { $0.trust = nil }
+        }
+    }
+
+    /// Returns the session its chats belong to.
+    @discardableResult
     func save(_ credentials: Credentials, avatar: String? = nil, remember: Bool = true,
-              trust: DeviceTrust? = nil) throws {
-        try write(SavedLogin(password: credentials.password, avatar: avatar, remember: remember, trust: trust),
+              trust: DeviceTrust? = nil) throws -> SavedSession? {
+        let previous = (try? read())?.1.session
+        let session = avatar.map { SavedSession.reached($0, after: previous) }
+        try write(SavedLogin(password: credentials.password, session: session, remember: remember, trust: trust),
                   for: credentials.username)
+        return session
     }
 
     private func write(_ saved: SavedLogin, for username: String) throws {

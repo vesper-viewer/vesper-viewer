@@ -25,14 +25,20 @@ struct CheckTrust {
         let unmarked = Data([0xff]) + Data(#"{"password":" synthetic ","remember":true}"#.utf8)
         let older = try SavedLogin.decode(unmarked)
         precondition(!legacy.signedOut && !older.signedOut && older.password == legacy.password)
-        precondition(older.avatar == nil)
-        let reached = try SavedLogin.decode(SavedLogin(password: legacy.password, avatar: "synthetic").encoded())
-        precondition(reached.avatar == "synthetic")
-        var paused = loaded
-        paused.signedOut = true
+        precondition(older.session == nil)
+        let first = SavedSession.reached("Ada", after: nil)
+        var withheld = SavedLogin(password: legacy.password, session: first, trust: trust)
+        withheld.session?.accepted = false
+        var paused = try SavedLogin.decode(withheld.encoded())
+        precondition(paused.session?.id == first.id && paused.session?.accepted == false)
+        let again = SavedSession.reached("Ada", after: paused.session)
+        precondition(again.id == first.id && again.accepted)
+        precondition(SavedSession.reached("Ben", after: first).id != first.id)
+        paused.signOut()
+        precondition(SavedSession.reached("Ada", after: paused.session).id != first.id)
         let kept = try SavedLogin.decode(paused.encoded())
-        precondition(kept.signedOut && kept.password == legacy.password)
+        precondition(kept.signedOut && kept.session == nil && kept.password == legacy.password)
         precondition(kept.trust?.value == trust.value && kept.trust?.issued == issued)
-        print("Legacy login, account, device, original expiry, opt-out and sign-out passed.")
+        print("Legacy login, account, device, original expiry, opt-out, sessions and sign-out passed.")
     }
 }
