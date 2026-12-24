@@ -313,13 +313,13 @@ impl Conversations {
         if self.history.db.is_some() || self.history.warning.is_some() {
             return;
         }
+        self.history.file = Some((directory.into(), service.into(), owner));
         let Ok(db) = open(directory, service, owner, Some(session)) else {
             self.history.warning =
                 Some("Can’t open DM history. New messages won’t be saved. Sign in again to retry.");
             return;
         };
         self.history.db = Some(db);
-        self.history.file = Some((directory.into(), service.into(), owner));
         if let Some((last, unread)) = self.history.run(|db| {
             db.query_row(
                 "SELECT (SELECT coalesce(max(id),0) FROM messages), coalesce(sum(unread),0) FROM threads",

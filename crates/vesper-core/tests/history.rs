@@ -412,6 +412,14 @@ const PRIVATE: [&str; 6] = [
     "private unsaved",
 ];
 
+fn assert_deleted(dir: &Folder) {
+    let bytes = fs::read(dir.database()).unwrap();
+    for gone in PRIVATE {
+        let found = bytes.windows(gone.len()).any(|s| s == gone.as_bytes());
+        assert!(!found, "{gone}");
+    }
+}
+
 fn assert_only_direct_messages(dir: &Folder, mut chats: Conversations) {
     assert!(chats.active().is_none());
     chats.open(None);
@@ -421,11 +429,7 @@ fn assert_only_direct_messages(dir: &Folder, mut chats: Conversations) {
     let chat = chats.active().unwrap();
     assert_eq!(chat.messages[0].text, "kept");
     assert!(chat.draft.is_empty() && chat.reading.is_none());
-    let bytes = fs::read(dir.database()).unwrap();
-    for gone in PRIVATE {
-        let found = bytes.windows(gone.len()).any(|s| s == gone.as_bytes());
-        assert!(!found, "{gone}");
-    }
+    assert_deleted(dir);
 }
 
 #[test]
@@ -433,10 +437,18 @@ fn a_signed_out_session_never_returns_even_when_it_could_not_be_deleted() {
     #[derive(Debug, PartialEq)]
     enum Cut {
         AfterFailedEdit,
+        AfterFailedLogin,
         Locked,
+        LockedSinceLogin,
         BeforeDeletion,
     }
-    for cut in [Cut::AfterFailedEdit, Cut::Locked, Cut::BeforeDeletion] {
+    for cut in [
+        Cut::AfterFailedEdit,
+        Cut::AfterFailedLogin,
+        Cut::Locked,
+        Cut::LockedSinceLogin,
+        Cut::BeforeDeletion,
+    ] {
         let dir = Folder::new();
         let mut chats = dir.login("proof", 1);
         for text in ["kept", "newer"] {
@@ -455,14 +467,25 @@ fn a_signed_out_session_never_returns_even_when_it_could_not_be_deleted() {
         if cut != Cut::BeforeDeletion {
             lock.execute_batch("BEGIN IMMEDIATE").unwrap();
         }
+        if matches!(cut, Cut::AfterFailedLogin | Cut::LockedSinceLogin) {
+            chats = Conversations::default();
+            chats.restore(&dir.0, "proof", Uuid::from_u128(1), SESSION);
+            assert!(!chats.saving());
+        }
         if cut == Cut::AfterFailedEdit {
             chats.edit("private unsaved".into());
             assert!(!chats.saving());
+        }
+        let recovered = matches!(cut, Cut::AfterFailedEdit | Cut::AfterFailedLogin);
+        if recovered {
             lock.execute_batch("ROLLBACK").unwrap();
         }
         // The failure is reported, unless storage recovered in time to finish the job.
         if cut != Cut::BeforeDeletion {
-            assert_eq!(chats.end_session(), cut == Cut::AfterFailedEdit);
+            assert_eq!(chats.end_session(), recovered, "{cut:?}");
+        }
+        if recovered {
+            assert_deleted(&dir);
         }
         drop((chats, lock));
         let next = dir.login_with("proof", 1, Uuid::from_u128(78));
