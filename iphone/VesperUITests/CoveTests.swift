@@ -182,7 +182,8 @@ final class CoveTests: XCTestCase {
         // Reopening lines up the nearest message, so nothing moves more than half a row.
         let line = try lastInView()
         let above = try XCTUnwrap(before.first { $0.label == line }).above
-        XCTAssertEqual(composer.frame.minY - app.staticTexts[line].frame.maxY, above, accuracy: 28)
+        let reopened = composer.frame.minY - app.staticTexts[line].frame.maxY
+        XCTAssertEqual(reopened, above, accuracy: 28)
         XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == %@", line)).count, 1)
 
         // Nearby was left 640 messages back.
@@ -215,6 +216,7 @@ final class CoveTests: XCTestCase {
         composer.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         XCTAssertEqual(try lastInView(), line)
+        XCTAssertEqual(composer.frame.minY - app.staticTexts[line].frame.maxY, reopened, accuracy: 1)
         capture("history-reading-keyboard")
 
         app.launchEnvironment["COVE_SAMPLE"] = "populated"

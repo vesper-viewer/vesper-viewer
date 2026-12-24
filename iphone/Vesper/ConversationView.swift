@@ -114,11 +114,13 @@ struct ConversationView: View {
         let old = place.layout ?? new
         place.layout = new
         if place.restoring, let line = conversation.reading {
-            let row = place.rows[line]
-            if let row, abs(row.maxY - new.visible.maxY) < 8 || row.maxY < new.visible.height {
+            guard let row = place.rows[line] else { return proxy.scrollTo(line, anchor: .bottom) }
+            // SwiftUI can stop a few points short.
+            let short = row.maxY - new.visible.maxY
+            if abs(short) < 1 || row.maxY < new.visible.height {
                 place.restoring = false
             } else {
-                proxy.scrollTo(line, anchor: .bottom)
+                scroll.contentOffset.y += short
             }
             return
         }
