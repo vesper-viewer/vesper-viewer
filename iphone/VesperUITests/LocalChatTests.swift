@@ -9,6 +9,7 @@ final class LocalChatTests: XCTestCase {
     private var nearby: XCUIElement { app.buttons["Nearby"] }
     private var composer: XCUIElement { app.descendants(matching: .any)["composer"] }
     private var send: XCUIElement { app.buttons["Send"] }
+    private var reconnecting: XCUIElement { app.descendants(matching: .any)["reconnecting"] }
     private var forget: XCUIElement { app.buttons["Forget saved login"] }
     private var savedAccount: String?
     private var enteredAccount = ""
@@ -70,6 +71,7 @@ final class LocalChatTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["waves back"].waitForExistence(timeout: 45))
         let myMessage = app.staticTexts["You, waves nearby"]
         XCTAssertTrue(myMessage.exists)
+        assertVisible(app.staticTexts["waves back"])
         capture("local-nearby")
         type("Nearby draft")
         let speaker = app.buttons.matching(NSPredicate(format: "label == %@", "Ben Resident")).firstMatch
@@ -132,9 +134,31 @@ final class LocalChatTests: XCTestCase {
         assertStoredPair()
         XCTAssertEqual(composer.value as? String, "/me smiles")
         capture("local-quick-return")
+        reopenAfterClosing()
+        assertStoredPair()
+        XCTAssertTrue(reconnecting.exists)
+        composer.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        composer.typeText("!")
+        XCTAssertEqual(composer.value as? String, "/me smiles!")
+        XCTAssertFalse(send.isEnabled)
+        capture("local-reconnecting")
+        composer.typeText(XCUIKeyboardKey.delete.rawValue)
+        nearby.tap()
+        XCTAssertTrue(app.staticTexts["waves back"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == 'You, waves nearby'")).count, 1)
+        XCTAssertEqual(composer.value as? String, "Nearby draft")
+        capture("local-reconnecting-nearby")
+        app.buttons["Chats"].tap()
+        app.buttons["recent-" + ben].tap()
+        finish.tap()
+        app.launchEnvironment["COVE_HOLD_LOGIN"] = nil
+        XCTAssertTrue(reconnecting.waitForNonExistence(timeout: 10))
+        assertStoredPair()
+        XCTAssertEqual(composer.value as? String, "/me smiles")
         send.tap()
         XCTAssertTrue(app.staticTexts["Ben Resident’s hat tips"].waitForExistence(timeout: 45))
         checkReceipt("smiles")
+        assertVisible(app.staticTexts["Ben Resident’s hat tips"])
         capture("local-im")
         app.buttons["Chats"].tap()
         XCTAssertTrue(app.buttons["recent-" + ben].exists)
@@ -242,7 +266,12 @@ final class LocalChatTests: XCTestCase {
         checkReceipt("returns")
         XCTAssertFalse(app.staticTexts["Ben Resident’s hat tips"].exists)
         capture("history-other-return")
+        reopenAfterClosing()
+        XCTAssertTrue(app.staticTexts["You, returns"].exists)
+        app.launchEnvironment["COVE_HOLD_LOGIN"] = nil
         signOut()
+        capture("local-signed-out-reconnecting")
+        relaunch()
         forget.tap()
         savedAccount = nil
         XCTAssertTrue(forget.waitForNonExistence(timeout: 10))
@@ -309,6 +338,26 @@ final class LocalChatTests: XCTestCase {
         assertForm()
     }
 
+    /// The region declines the first login after a close. Cove must then wait for Reconnect.
+    private func reopenAfterClosing() {
+        app.terminate()
+        app.launchEnvironment["COVE_HOLD_LOGIN"] = "1"
+        app.launch()
+        let finish = app.buttons["Finish local login"]
+        let retry = app.buttons["Reconnect"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 75))
+        XCTAssertTrue(app.staticTexts["The local simulator isn’t accepting this login right now. Try again soon."].exists)
+        XCTAssertTrue(composer.isEnabled)
+        XCTAssertFalse(send.isEnabled)
+        leaveApp()
+        app.activate()
+        XCTAssertFalse(finish.waitForExistence(timeout: 15))
+        XCTAssertTrue(retry.exists)
+        capture("local-declined")
+        retry.tap()
+        XCTAssertTrue(finish.waitForExistence(timeout: 75))
+    }
+
     private func assertForm() {
         XCTAssertTrue(username.waitForExistence(timeout: 10))
         XCTAssertTrue(username.isEnabled)
@@ -324,6 +373,11 @@ final class LocalChatTests: XCTestCase {
     private func type(_ text: String) {
         composer.tap()
         composer.typeText(text)
+    }
+
+    private func assertVisible(_ message: XCUIElement) {
+        expectation(for: NSPredicate(format: "hittable == YES"), evaluatedWith: message)
+        waitForExpectations(timeout: 5)
     }
 
     private func capture(_ name: String) {

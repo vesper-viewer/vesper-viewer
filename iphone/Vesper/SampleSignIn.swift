@@ -45,7 +45,7 @@ private final class Sample {
     private(set) var closed = false
     private(set) var username = ""
 
-    func login(_ credentials: Credentials) async throws -> SignIn.Logout {
+    func login(_ credentials: Credentials, reconnecting: Bool) async throws -> SignIn.Logout {
         closed = false
         if ProcessInfo.processInfo.environment["SIGN_IN_DELAYED"] == "1" {
             await withCheckedContinuation { pending = $0 }

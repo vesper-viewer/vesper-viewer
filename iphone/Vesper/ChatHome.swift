@@ -5,6 +5,7 @@ import SwiftUI
 struct ChatHome: View {
     let chats: Chats
     let region: String?
+    let online: Bool
     let send: () -> Void
 
     @State private var confirmingClear = false
@@ -51,10 +52,10 @@ struct ChatHome: View {
                         .padding(.bottom, 10)
                 }
                 if let active {
-                    ConversationView(conversation: active, chats: chats, send: send)
+                    ConversationView(conversation: active, chats: chats, online: online, send: send)
                         .id(active.peer?.id)
                 } else {
-                    ChatsList(snapshot: snapshot, chats: chats)
+                    ChatsList(snapshot: snapshot, chats: chats, online: online)
                 }
                 HStack(spacing: 0) {
                     tab("Chats", "bubble.left", selected: !nearby, action: chats.close)
@@ -87,13 +88,14 @@ struct ChatHome: View {
 private struct ChatsList: View {
     let snapshot: Snapshot
     let chats: Chats
+    let online: Bool
 
     var body: some View {
         ScrollView {
             LazyVStack(spacing: 0) {
                 heading("Friends", snapshot.connection?.friendsAvailable != false ? "\(snapshot.friends.filter(\.online).count) online" : "")
                 if snapshot.connection?.friendsAvailable == false {
-                    empty("Friends unavailable")
+                    empty(online ? "Friends unavailable" : "Friends appear once you’re connected")
                 } else if snapshot.friends.isEmpty {
                     empty("No friends to show")
                 } else {
@@ -201,8 +203,14 @@ private struct Avatar: View {
     @State private var picture: CGImage?
     @State private var visible = false
 
-    private var pictureID: String? {
-        visible && (online != nil || direct) ? person.id : nil
+    private struct Request: Equatable {
+        let id: String
+        let connected: Bool
+    }
+
+    private var request: Request? {
+        guard visible, online != nil || direct else { return nil }
+        return Request(id: person.id, connected: chats.snapshot?.connection?.region != nil)
     }
 
     var body: some View {
@@ -225,12 +233,12 @@ private struct Avatar: View {
                 }
                 return viewport.intersects(geometry.frame(in: .local))
             } action: { visible = $0 }
-            .task(id: pictureID) {
-                guard let pictureID else {
+            .task(id: request) {
+                guard let request else {
                     picture = nil
                     return
                 }
-                guard let image = await chats.picture(for: pictureID), !Task.isCancelled else { return }
+                guard let image = await chats.picture(for: request.id), !Task.isCancelled else { return }
                 picture = image
             }
             #endif

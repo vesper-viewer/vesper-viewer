@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 mod history;
+pub use history::withhold;
 
 use serde::Serialize;
 use std::cmp::Reverse;
@@ -64,12 +65,23 @@ pub struct Conversation {
     pub messages: Vec<Message>,
     pub earlier: bool,
     pub draft: String,
+    /// The last message in view while reading back, or none at the newest.
+    pub reading: Option<u64>,
     pub typing: Vec<Person>,
     pub error: Option<String>,
     #[serde(skip)]
     unread: usize,
     #[serde(skip)]
     direct: bool,
+}
+
+impl Conversation {
+    // The reading position needs loaded messages above it to fill the screen.
+    fn needs_context(&self) -> bool {
+        self.reading.is_some_and(|place| {
+            self.messages.partition_point(|row| row.id < place) < history::PAGE / 2
+        })
+    }
 }
 
 #[derive(Serialize)]
@@ -104,25 +116,14 @@ pub struct Conversations {
 impl Conversations {
     pub fn replace_friends(&mut self, friends: Vec<Friend>) {
         self.friends = friends;
-        for chat in &mut self.conversations {
-            if let Some(peer) = &mut chat.peer
-                && let Some(friend) = self.friends.iter().find(|f| f.person.id == peer.id)
-            {
-                peer.name.clone_from(&friend.person.name);
-            }
+        for friend in &self.friends {
+            rename(&mut self.conversations, &mut self.history, friend);
         }
     }
 
     /// Presence and name changes belong to one avatar, even when labels match.
     pub fn update_friend(&mut self, friend: Friend) {
-        if let Some(peer) = self
-            .conversations
-            .iter_mut()
-            .filter_map(|c| c.peer.as_mut())
-            .find(|p| p.id == friend.person.id)
-        {
-            peer.name.clone_from(&friend.person.name);
-        }
+        rename(&mut self.conversations, &mut self.history, &friend);
         if let Some(entry) = self
             .friends
             .iter_mut()
@@ -179,28 +180,36 @@ impl Conversations {
         source: Source,
     ) {
         let index = self.find_or_create(peer);
-        let conversation = &mut self.conversations[index];
-        if conversation.peer.is_some() && sender.is_some() && self.active != Some(index) {
-            conversation.unread += 1;
-            self.unread += 1;
-        }
-        if let Some(peer) = &conversation.peer {
-            conversation.direct |= match source {
-                Source::Avatar => sender.as_ref().is_some_and(|person| person.id == peer.id),
-                Source::Pending => true,
-                _ => false,
-            };
-        }
-        self.last_id += 1;
-        conversation.messages.push(Message {
-            id: self.last_id,
+        let conversation = &self.conversations[index];
+        let new = conversation.peer.is_some() && sender.is_some() && self.active != Some(index);
+        let unread = conversation.unread + usize::from(new);
+        let row = Message {
+            id: self.last_id + 1,
             sender,
             source,
             text,
             timestamp,
             retry: None,
-        });
-        self.history.append(conversation);
+        };
+        self.history.append(conversation, &row, unread);
+        if self.history.optional && !self.saving() {
+            return;
+        }
+        let conversation = &mut self.conversations[index];
+        conversation.unread = unread;
+        self.unread += usize::from(new);
+        if let Some(peer) = &conversation.peer {
+            conversation.direct |= match source {
+                Source::Avatar => row
+                    .sender
+                    .as_ref()
+                    .is_some_and(|person| person.id == peer.id),
+                Source::Pending => true,
+                _ => false,
+            };
+        }
+        self.last_id = row.id;
+        conversation.messages.push(row);
     }
 
     pub fn accepted(&mut self, timestamp: i64) -> Pending {
@@ -208,6 +217,7 @@ impl Conversations {
         let active = &mut self.conversations[index];
         let text = std::mem::take(&mut active.draft);
         active.error = None;
+        active.reading = None;
         let peer = active.peer.clone();
         self.append(peer, None, text, timestamp, Source::Pending);
         Pending {
@@ -335,20 +345,46 @@ impl Conversations {
         {
             self.unread -= chat.unread;
             chat.unread = 0;
+            chat.reading = None;
             self.history.read(peer);
         }
         chat.messages.iter_mut().for_each(Message::refresh_retry);
+        self.history.show(Some(chat));
+        while self.active().is_some_and(Conversation::needs_context) && self.earlier() {}
     }
 
     pub fn close(&mut self) {
         self.active = None;
+        self.history.show(None);
+    }
+
+    /// Remember the last message in view. None follows the newest message.
+    /// A message from another conversation changes nothing.
+    pub fn reading(&mut self, message: Option<u64>) {
+        let Some(index) = self.active else { return };
+        let chat = &mut self.conversations[index];
+        if message.is_some_and(|id| chat.messages.iter().all(|row| row.id != id)) {
+            return;
+        }
+        let place = message.filter(|id| chat.messages.last().is_some_and(|last| last.id != *id));
+        if chat.reading != place {
+            chat.reading = place;
+            self.history.keep(chat);
+        }
     }
 
     pub fn edit(&mut self, text: String) {
         if let Some(index) = self.active {
-            self.conversations[index].draft = text;
-            self.conversations[index].error = None;
+            let chat = &mut self.conversations[index];
+            chat.draft = text;
+            chat.error = None;
+            self.history.keep(chat);
         }
+    }
+
+    /// False once a failure has put a warning in the snapshot.
+    pub fn saving(&self) -> bool {
+        self.history.warning.is_none()
     }
 
     pub fn snapshot(&self) -> Snapshot<'_> {
@@ -376,10 +412,12 @@ impl Conversations {
     }
 
     fn find_or_create(&mut self, mut peer: Option<Person>) -> usize {
-        if let Some(person) = &mut peer
-            && let Some(friend) = self.friends.iter().find(|f| f.person.id == person.id)
-        {
-            person.name.clone_from(&friend.person.name);
+        let friend = peer
+            .as_ref()
+            .and_then(|person| self.friends.iter().find(|f| f.person.id == person.id));
+        let unresolved = friend.is_some_and(|friend| !friend.resolved);
+        if let Some(friend) = friend {
+            peer = Some(friend.person.clone());
         }
         let id = peer.as_ref().map(|person| &person.id);
         if let Some(index) = self
@@ -387,14 +425,31 @@ impl Conversations {
             .iter()
             .position(|conversation| conversation.peer.as_ref().map(|person| &person.id) == id)
         {
-            self.conversations[index].peer = peer;
+            if !unresolved {
+                self.conversations[index].peer = peer;
+            }
             return index;
         }
         let mut chat = id
             .and_then(|id| self.history.lookup(id))
             .unwrap_or_default();
-        chat.peer = peer;
+        if !unresolved || chat.peer.is_none() {
+            chat.peer = peer;
+        }
         self.conversations.push(chat);
         self.conversations.len() - 1
+    }
+}
+
+/// A placeholder for an unresolved friend never replaces a known name.
+fn rename(chats: &mut [Conversation], history: &mut history::History, friend: &Friend) {
+    if friend.resolved
+        && let Some(peer) = chats
+            .iter_mut()
+            .filter_map(|chat| chat.peer.as_mut())
+            .find(|peer| peer.id == friend.person.id && peer.name != friend.person.name)
+    {
+        peer.clone_from(&friend.person);
+        history.rename(peer);
     }
 }

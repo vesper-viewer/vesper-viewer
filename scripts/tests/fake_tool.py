@@ -109,7 +109,7 @@ elif tool == "xcrun" and args[0] == "simctl":
 elif tool == "xcrun" and args[0] == "xcresulttool":
     if args[1] == "get":
         skipped = scenario == "skip-" + Path(option("--path")).stem
-        passed = 14 if Path(option("--path")).stem == "Cove" and scenario != "reduced" else 1
+        passed = 17 if Path(option("--path")).stem == "Cove" and scenario != "reduced" else 1
         print(json.dumps(dict(result="Passed", passedTests=passed, skippedTests=int(skipped),
                               failedTests=0, totalTestCount=passed + int(skipped))))
     else:
@@ -173,17 +173,21 @@ elif tool == "docker" and "-p" in args:
             assert project.read_text() == name
             project.unlink()
     elif "ps" in args:
-        print("region")
+        friends = any(Path(arg).name == "compose.friends.yaml" for arg in args)
+        print("local-chat" if friends else "verification-code")
 elif tool == "docker" and args[0] == "exec" and "cat" in args:
+    local_chat = args[1] == "local-chat"
+    assert local_chat or args[1] == "verification-code"
     if args[-1] == "/tmp/inbox.log":
         print("Ready")
-        for user, count in zip("baabaabb", [0, 2, 0, 0, 1, 0, 0, 0]):
+        for user, count in zip("baaabaabb", [0, 2, 0, 0, 0, 1, 0, 0, 0]):
             print(f"Retrieved {count} for {user * 36}")
     else:
+        removals = {"Ada": 7, "Ben": 5} if local_chat else {"Ada": 10}
         for name in ("Ada", "Ben", "Bea", "Cal", "Dee"):
             avatar = name[0].lower() * 36
             print(f"Account {name} Resident {avatar} created successfully")
-            for _ in range(6 if name == "Ada" else 4):
+            for _ in range(removals.get(name, 4)):
                 print(f"Removing root agent {name} Resident {avatar}")
                 print(f"User {avatar} is offline")
                 print(f"Remove caps for agent {avatar}")

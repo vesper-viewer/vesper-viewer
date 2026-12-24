@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use vesper_core::{Conversations, Friend, Person};
+use std::sync::Mutex;
+use vesper_core::{Conversations, Friend, Pending, Person, Source};
 
 pub fn populate(chats: &mut Conversations, now: i64, roster_only: bool) {
     let people = [
@@ -79,4 +80,77 @@ pub fn populate(chats: &mut Conversations, now: i64, roster_only: bool) {
             now - (5 - i as i64) * 60,
         );
     }
+}
+
+static SENT: Mutex<Option<Pending>> = Mutex::new(None);
+
+/// Send, then type, answer, retry, lose or acknowledge the message as a region would.
+pub fn exchange(chats: &mut Conversations, now: i64, step: u8) {
+    let Some(active) = chats.snapshot().active else {
+        return;
+    };
+    let peer = active.peer.clone();
+    let answer = active
+        .messages
+        .last()
+        .map(|sent| format!("Aye, {}", sent.text));
+    let mira = Person {
+        id: "00000000-0000-4000-8000-000000000100".into(),
+        name: "Mira Vale".into(),
+    };
+    let mut sent = SENT.lock().expect("one thread runs the sample");
+    match step {
+        0 => *sent = Some(chats.accepted(now)),
+        1 => chats.typing(peer, mira, true),
+        2 => {
+            chats.typing(peer.clone(), mira.clone(), false);
+            chats.receive(peer, mira, answer.unwrap_or_default(), now, Source::Avatar);
+        }
+        3 => {
+            let ticket = active_retry(chats);
+            *sent = chats
+                .retry(ticket, |_| Some(()))
+                .map(|(_, retried)| retried);
+        }
+        _ => {
+            if let Some(sent) = sent.take() {
+                chats.settle(sent, step == 5);
+            }
+        }
+    }
+}
+
+fn active_retry(chats: &Conversations) -> u64 {
+    chats
+        .active()
+        .and_then(|chat| chat.messages.last()?.retry)
+        .unwrap_or_default()
+}
+
+/// Conversations long enough to read back through after a restart, with Nearby left far back.
+pub fn populate_history(chats: &mut Conversations, now: i64) {
+    let mira = Person {
+        id: "00000000-0000-4000-8000-000000000100".into(),
+        name: "Mira Vale".into(),
+    };
+    for line in 1..=120 {
+        let text = format!("Harbor log {line}");
+        let time = now - (120 - line) * 60;
+        chats.receive(Some(mira.clone()), mira.clone(), text, time, Source::Avatar);
+    }
+    for line in 1..=700 {
+        let time = now - (700 - line) * 60;
+        chats.receive(
+            None,
+            mira.clone(),
+            format!("Tide log {line}"),
+            time,
+            Source::Avatar,
+        );
+    }
+    chats.open(None);
+    while chats.earlier() {}
+    let place = chats.active().map(|nearby| nearby.messages[59].id);
+    chats.reading(place);
+    chats.close();
 }

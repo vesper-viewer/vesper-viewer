@@ -9,6 +9,8 @@ final class VerificationTests: XCTestCase {
     private var code: XCUIElement { app.textFields["Verification code"] }
     private var remember: XCUIElement { app.switches["Remember this device for 30 days"] }
     private var verify: XCUIElement { app.buttons["Verify"] }
+    private var reconnect: XCUIElement { app.buttons["Reconnect"] }
+    private var reconnecting: XCUIElement { app.descendants(matching: .any)["reconnecting"] }
 
     private func launch() throws -> String {
         continueAfterFailure = false
@@ -129,11 +131,25 @@ final class VerificationTests: XCTestCase {
         capture("nearby-pending")
         composer.tap()
         composer.typeText("After loss")
+        XCTAssertTrue(reconnect.waitForExistence(timeout: 90))
+        XCTAssertTrue(app.staticTexts["Couldn’t connect. Check the local server and its certificate."].exists)
+        composer.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        composer.typeText(", still here")
+        XCTAssertEqual(composer.value as? String, "After loss, still here")
+        XCTAssertFalse(app.buttons["Send"].isEnabled)
+        XCTAssertFalse(app.buttons["Retry"].isEnabled)
+        XCTAssertTrue(app.staticTexts["You, Keep this draft"].exists)
+        capture("interrupted")
+        switchApps()
+        waitForCode()
+        try await reopenOffline("challenge-reopened")
+        app.buttons["Log in"].tap()
         answer()
         XCTAssertTrue(refused.waitForExistence(timeout: 75))
         XCTAssertFalse(composer.exists)
         XCTAssertTrue(app.buttons["Forget saved login"].exists)
         capture("reconnect-refused")
+        try await reopenOffline("refusal-reopened")
         let field = app.secureTextFields["Password"]
         field.tap()
         field.typeText(password + "\n")
@@ -142,10 +158,10 @@ final class VerificationTests: XCTestCase {
         capture("opt-out")
         answer()
         XCTAssertTrue(composer.waitForExistence(timeout: 75))
-        XCTAssertEqual(composer.value as? String, "After loss")
+        XCTAssertEqual(composer.value as? String, "After loss, still here")
         XCTAssertTrue(app.staticTexts["You, Keep this draft"].exists)
         capture("reconnected")
-        checkRetry("Public test", draft: "After loss", area: "nearby")
+        checkRetry("Public test", draft: "After loss, still here", area: "nearby")
         app.buttons["Chats"].tap()
         app.buttons["recent-" + recipient].tap()
         checkRetry("Private test", draft: "Another IM", area: "im")
@@ -154,11 +170,21 @@ final class VerificationTests: XCTestCase {
         XCTAssertEqual(remember.value as? String, "0")
         setRemember(true)
         answer()
-        XCTAssertTrue(app.buttons["Nearby"].waitForExistence(timeout: 75))
+        waitUntilOnline()
+        XCTAssertEqual(composer.value as? String, "Another IM")
         try await endSession()
-        XCTAssertTrue(app.buttons["Nearby"].waitForExistence(timeout: 75))
+        XCTAssertTrue(reconnect.waitForExistence(timeout: 75))
         XCTAssertFalse(code.exists)
+        checkBubble("Private test", "Received by region")
+        XCTAssertEqual(composer.value as? String, "Another IM")
+        XCTAssertFalse(app.buttons["Send"].isEnabled)
+        capture("offline-launch")
+        reconnect.tap()
+        waitUntilOnline()
+        XCTAssertFalse(code.exists)
+        XCTAssertEqual(composer.value as? String, "Another IM")
         capture("remembered")
+        app.buttons["Chats"].tap()
         let restored = app.buttons["recent-" + recipient]
         XCTAssertTrue(restored.waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["friend-" + recipient].exists)
@@ -168,15 +194,19 @@ final class VerificationTests: XCTestCase {
         restored.tap()
         checkBubble("Private test", "Received by region")
         XCTAssertFalse(app.buttons["Retry"].exists)
-        XCTAssertFalse(app.buttons["Send"].isEnabled)
+        XCTAssertEqual(composer.value as? String, "Another IM")
         capture("history-retried")
         app.buttons["Chats"].tap()
         app.buttons[otherID].tap()
         XCTAssertTrue(app.staticTexts["No messages yet"].waitForExistence(timeout: 5))
         capture("history-same-name")
+        try await region("lock-history")
         app.buttons["Sign out"].tap()
         assertSavedForm()
+        let undeleted = NSPredicate(format: "label CONTAINS 'Couldn’t delete this session’s drafts'")
+        XCTAssertTrue(app.staticTexts.matching(undeleted).firstMatch.exists)
         capture("verified-signed-out")
+        try await region("unlock-history")
         app.terminate()
         app.launch()
         assertSavedForm()
@@ -193,6 +223,14 @@ final class VerificationTests: XCTestCase {
         XCTAssertTrue(restored.waitForExistence(timeout: 75))
         XCTAssertFalse(code.exists)
         capture("one-tap-trusted")
+        restored.tap()
+        checkBubble("Private test", "Received by region")
+        XCTAssertNotEqual(composer.value as? String, "Another IM")
+        capture("signed-out-im")
+        app.buttons["Nearby"].tap()
+        XCTAssertNotEqual(composer.value as? String, "After loss, still here")
+        XCTAssertFalse(app.staticTexts["You, Keep this draft"].exists)
+        capture("signed-out-nearby")
         app.buttons["Sign out"].tap()
         assertSavedForm()
         for name in ["one-tap-challenged", "one-tap-untrusted"] {
@@ -215,8 +253,60 @@ final class VerificationTests: XCTestCase {
         enter(password)
         waitForCode()
         XCTAssertEqual(remember.value as? String, "1")
-        app.buttons["Cancel"].tap()
-        assertEmptyForm()
+        setRemember(false)
+        answer()
+        XCTAssertTrue(app.buttons["Nearby"].waitForExistence(timeout: 75))
+        app.buttons["Nearby"].tap()
+        composer.tap()
+        composer.typeText("Held draft")
+
+        // The same account typed another way, from the form shown when its chats can't open.
+        app.launchEnvironment["COVE_HISTORY_UNAVAILABLE"] = "1"
+        try await endSession()
+        assertSavedForm()
+        enter(password, account: " Ada.Resident ")
+        waitForCode()
+        app.launchEnvironment["COVE_HISTORY_UNAVAILABLE"] = nil
+        try await reopenOffline("retyped-reopened")
+        logIn.tap()
+        answer()
+        waitUntilOnline()
+        XCTAssertEqual(composer.value as? String, "Held draft")
+
+        // The Keychain fails just as the service asks for a code, and iOS ends the app before it recovers.
+        app.launchEnvironment["COVE_KEYCHAIN_UNAVAILABLE"] = "1"
+        try await endSession()
+        XCTAssertTrue(app.staticTexts["Couldn’t update your saved login. Try logging in again."].waitForExistence(timeout: 75))
+        assertSavedForm()
+        capture("keychain-unavailable")
+        app.launchEnvironment["COVE_KEYCHAIN_UNAVAILABLE"] = nil
+        try await reopenOffline("keychain-reopened")
+        logIn.tap()
+        answer()
+        waitUntilOnline()
+        XCTAssertEqual(composer.value as? String, "Held draft")
+
+        // Sign out while a login is still waiting, then let it fail.
+        try await region("end-session")
+        XCTAssertTrue(reconnect.waitForExistence(timeout: 15))
+        try await region("hold-login")
+        reconnect.tap()
+        XCTAssertTrue(reconnecting.waitForExistence(timeout: 5))
+        app.buttons["Sign out"].tap()
+        XCTAssertTrue(reconnecting.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(composer.exists)
+        capture("held-sign-out")
+        try await region("release-login")
+        assertSavedForm()
+        logIn.tap()
+        answer()
+        XCTAssertTrue(app.buttons["Nearby"].waitForExistence(timeout: 75))
+        XCTAssertFalse(composer.exists)
+        app.buttons["Nearby"].tap()
+        XCTAssertNotEqual(composer.value as? String, "Held draft")
+        capture("held-signed-out-nearby")
+        app.buttons["Sign out"].tap()
+        assertSavedForm()
     }
 
     private func checkPicture(_ button: XCUIElement, orange: Bool, recent: Bool = false) async throws {
@@ -275,6 +365,7 @@ final class VerificationTests: XCTestCase {
         checkBubble(text, "Received by region")
         XCTAssertFalse(retry.exists)
         XCTAssertEqual(composer.value as? String, draft)
+        assertVisible(app.staticTexts["You, " + text])
         capture(area + "-accepted")
     }
 
@@ -284,15 +375,38 @@ final class VerificationTests: XCTestCase {
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
     }
 
+    /// Until the service accepts the login again, a cold launch shows no chats even without a connection.
+    private func reopenOffline(_ name: String) async throws {
+        try await region("unavailable")
+        app.terminate()
+        app.launch()
+        let failure = app.staticTexts["Couldn’t connect. Check the local server and its certificate."]
+        XCTAssertTrue(failure.waitForExistence(timeout: 75))
+        assertSavedForm()
+        XCTAssertFalse(app.descendants(matching: .any)["composer"].exists)
+        capture(name)
+    }
+
     private func endSession() async throws {
         try await region("end-session")
         let ended = app.staticTexts["The region ended your session."]
         XCTAssertTrue(ended.waitForExistence(timeout: 15))
         switchApps()
         XCTAssertTrue(ended.waitForExistence(timeout: 5))
+        XCTAssertTrue(reconnect.exists)
+        XCTAssertFalse(reconnecting.exists)
         XCTAssertFalse(code.exists)
+        capture("ended")
         app.terminate()
         app.launch()
+    }
+
+    private func waitUntilOnline() {
+        XCTAssertTrue(app.buttons["Send"].waitForExistence(timeout: 75))
+        expectation(for: NSPredicate(format: "enabled == YES"), evaluatedWith: app.buttons["Send"])
+        waitForExpectations(timeout: 75)
+        XCTAssertFalse(reconnecting.exists)
+        XCTAssertFalse(reconnect.exists)
     }
 
     private func setRemember(_ enabled: Bool) {
@@ -369,6 +483,11 @@ final class VerificationTests: XCTestCase {
         XCTAssertTrue((code.value as? String) == String(repeating: "0", count: 6))
         XCTAssertTrue(verify.isEnabled)
         verify.tap()
+    }
+
+    private func assertVisible(_ message: XCUIElement) {
+        expectation(for: NSPredicate(format: "hittable == YES"), evaluatedWith: message)
+        waitForExpectations(timeout: 5)
     }
 
     private func capture(_ name: String) {

@@ -2,6 +2,7 @@
 
 #if COVE_PROOF || COVE_DEVICE
 import CryptoKit
+import Network
 import SwiftUI
 import UIKit
 
@@ -12,12 +13,16 @@ enum LoginService {
 
     var keychain: Keychain { Keychain(service: "org.vesper-viewer.secondlife") }
 
-    func begin(_ store: OpaquePointer, _ credentials: Credentials) throws -> LoginAttempt {
+    func begin(_ store: OpaquePointer, _ credentials: Credentials, reconnecting: Bool) throws -> LoginAttempt {
         let id0 = try loginIdentifier(UIDevice.current.identifierForVendor)
         let device = Data(SHA256.hash(data: Data(id0)))
         return try LoginAttempt(keychain, credentials, device) { grant in
-            vesper_login_ios(store, credentials.username, credentials.password, id0, grant)
+            vesper_login_ios(store, credentials.username, credentials.password, id0, grant, reconnecting)
         }
+    }
+
+    func resume(_ store: OpaquePointer, _ directory: String, _ saved: SavedSession) -> Bool {
+        vesper_resume_ios(store, directory, saved.avatar, saved.id.uuidString)
     }
     #else
     case local(https: Bool)
@@ -29,12 +34,18 @@ enum LoginService {
         }
     }
 
-    func begin(_ store: OpaquePointer, _ credentials: Credentials) throws -> LoginAttempt {
+    func begin(_ store: OpaquePointer, _ credentials: Credentials, reconnecting: Bool) throws -> LoginAttempt {
         switch self {
         case .local(let https):
             try LoginAttempt(keychain, credentials, Data("simulator".utf8)) { grant in
-                vesper_login(store, credentials.username, credentials.password, https, grant)
+                vesper_login(store, credentials.username, credentials.password, https, grant, reconnecting)
             }
+        }
+    }
+
+    func resume(_ store: OpaquePointer, _ directory: String, _ saved: SavedSession) -> Bool {
+        switch self {
+        case .local(let https): vesper_resume(store, directory, saved.avatar, saved.id.uuidString, https)
         }
     }
     #endif
@@ -44,6 +55,8 @@ struct LoginAttempt {
     let device: Data
     let remember: Bool
     let usedTrust: Bool
+    /// What this account's chats would reopen from.
+    let session: SavedSession?
 
     init(_ keychain: Keychain, _ credentials: Credentials, _ device: Data,
          begin: (String) -> Bool) throws {
@@ -51,6 +64,7 @@ struct LoginAttempt {
         let (remember, trust) = try keychain.options(for: credentials.username, device: device)
         self.remember = remember
         usedTrust = trust != nil
+        session = try keychain.session { vesper_same_account($0, credentials.username) }
         guard begin(trust?.value ?? "") else {
             throw LoginFailure("Enter a username or first and last name, and a password.")
         }
@@ -75,15 +89,24 @@ private final class ChatSession {
         self.service = service
     }
 
-    func login(_ credentials: Credentials) async throws -> SignIn.Logout {
+    /// Show the chats this login last reached while it connects.
+    func resume(_ saved: SavedSession) -> SignIn.Logout? {
+        let chats = Chats()
+        guard chats.resume(saved, service: service) else { return nil }
+        self.chats = chats
+        return close(chats, returningTo: nil)
+    }
+
+    func login(_ credentials: Credentials, reconnecting: Bool) async throws -> SignIn.Logout {
         let previous = self.chats
         if previous == nil { notice = nil }
         let chats = previous ?? Chats()
         self.chats = chats
         do {
-            try await chats.connect(credentials, service: service)
+            try await chats.connect(credentials, service: service, reconnecting: reconnecting)
         } catch {
-            self.chats = previous
+            // Signing out can close these chats first.
+            if self.chats === chats { self.chats = previous }
             throw error
         }
         #if COVE_PROOF
@@ -91,11 +114,18 @@ private final class ChatSession {
             await withCheckedContinuation { pending = $0 }
         }
         #endif
-        return { exit in
-            self.notice = chats.snapshot?.connection?.closed == true ? nil : await chats.logout()
+        return close(chats, returningTo: previous)
+    }
+
+    private func close(_ chats: Chats, returningTo previous: Chats?) -> SignIn.Logout {
+        { exit in
             switch exit {
-            case .cancelled: self.chats = previous
-            case .signOut: self.chats = nil
+            case .cancelled:
+                self.notice = await chats.logout()
+                self.chats = previous
+            case .signOut:
+                self.notice = await chats.signOut()
+                self.chats = nil
             }
         }
     }
@@ -131,6 +161,7 @@ struct SessionView: View {
         _signIn = State(initialValue: SignIn(
             keychain: service.keychain,
             login: session.login,
+            resume: session.resume,
             saveLogin: session.save,
             cancelLogin: session.cancel
         ))
@@ -140,14 +171,29 @@ struct SessionView: View {
         VStack(spacing: 0) {
             switch signIn.phase {
             case .signedIn(let warning):
-                if let chats = session.chats {
-                    HStack {
+                if let chats = session.chats, chats.needsCode {
+                    VerificationCode(chats: chats, signIn: signIn)
+                } else if let chats = session.chats {
+                    HStack(spacing: 10) {
                         #if COVE_PROOF
                         Text("Local simulator").font(.footnote)
                         #else
                         Text("Second Life").font(.footnote)
                         #endif
+                        if signIn.link == .reconnecting {
+                            HStack(spacing: 5) {
+                                ProgressView().controlSize(.mini)
+                                Text("Reconnecting…").font(.footnote)
+                            }
+                            .foregroundStyle(Color.coveSecondary)
+                            .accessibilityElement(children: .combine)
+                            .accessibilityIdentifier("reconnecting")
+                        }
                         Spacer()
+                        if signIn.link.message != nil {
+                            Button("Reconnect", action: signIn.retry)
+                                .frame(minHeight: 44)
+                        }
                         Button("Sign out", action: signIn.signOut)
                             .frame(minHeight: 44)
                     }
@@ -156,26 +202,22 @@ struct SessionView: View {
                     if let notice = session.notice {
                         Text("Previous session · \(notice)").font(.footnote)
                     }
-                    if let warning = chats.snapshot?.connection?.warning {
-                        Text(warning).font(.footnote)
+                    if let message = signIn.link.message {
+                        Text(message).font(.footnote).foregroundStyle(Color.coveSecondary)
+                            .padding(.horizontal, 17)
                     }
-                    ChatHome(chats: chats, region: chats.snapshot?.connection?.region, send: chats.send)
-                        .task {
-                            guard !Task.isCancelled, case .signedIn = signIn.phase else { return }
+                    ChatHome(chats: chats, region: chats.snapshot?.connection?.region,
+                             online: signIn.link == .online, send: chats.send)
+                        .task(id: signIn.link == .online) {
+                            guard !Task.isCancelled, signIn.link == .online,
+                                  case .signedIn = signIn.phase else { return }
                             chats.startInbox()
-                            while !Task.isCancelled && chats.snapshot?.connection?.closed == false {
-                                await chats.poll()
-                            }
-                            if !Task.isCancelled, chats.snapshot?.connection?.canReconnect == true {
-                                signIn.connectionLost()
-                            }
+                            while !Task.isCancelled, chats.isOpen { await chats.poll() }
+                            if !Task.isCancelled, let link = chats.lost { signIn.connectionLost(link) }
                         }
                 }
             case .starting:
                 ProgressView("Connecting…")
-                    .onChange(of: scenePhase, initial: true) {
-                        if scenePhase == .active { signIn.start() }
-                    }
             case .signingOut:
                 ProgressView("Signing out…")
             default:
@@ -188,18 +230,27 @@ struct SessionView: View {
                     Welcome(signIn: signIn, heading: "Local simulator · Test accounts only")
                     #endif
                 }
-                #if COVE_PROOF
-                if session.pending != nil {
-                    Button("Finish local login", action: session.finish)
-                        .frame(minHeight: 44)
-                }
-                #endif
                 if let notice = session.notice {
                     Text(notice).font(.footnote).padding()
                 }
             }
+            #if COVE_PROOF
+            if session.pending != nil {
+                Button("Finish local login", action: session.finish)
+                    .frame(minHeight: 44)
+            }
+            #endif
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onChange(of: scenePhase, initial: true) { signIn.isActive = scenePhase == .active }
+        .task {
+            var connected = true
+            for await path in NWPathMonitor() {
+                let restored = path.status == .satisfied && !connected
+                connected = path.status == .satisfied
+                if restored { signIn.recover() }
+            }
+        }
     }
 }
 
