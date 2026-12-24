@@ -104,7 +104,16 @@ fn ask_for_code(steps: &Sender<LoginStep>) -> Result<String, LoginError> {
 struct Returning {
     owner: Uuid,
     chats: Conversations,
-    interrupted: Vec<Event>,
+    interrupted: Vec<Received>,
+}
+
+#[derive(Clone)]
+struct Received {
+    peer: Option<Person>,
+    sender: Person,
+    text: String,
+    timestamp: i64,
+    source: Source,
 }
 
 pub(super) struct Session {
@@ -113,7 +122,8 @@ pub(super) struct Session {
     avatar: Option<Uuid>,
     service: &'static str,
     deferred: Option<Vec<Event>>,
-    interrupted: Vec<Event>,
+    /// Direct messages from a connection that ended before its login was accepted here.
+    interrupted: Vec<Received>,
     returning: Option<Returning>,
     client: std::sync::Arc<Client>,
     login: Option<Receiver<LoginStep>>,
@@ -165,14 +175,24 @@ fn friend(entry: vesper_engine::Friend) -> Friend {
     }
 }
 
-fn receive(chats: &mut Conversations, to: Target, from: Speaker, text: String, timestamp: i64) {
+fn received(to: Target, from: Speaker, text: String, timestamp: i64) -> Received {
     let source = match from.kind {
         SpeakerKind::Avatar => Source::Avatar,
         SpeakerKind::Object => Source::Object,
         SpeakerKind::System => Source::System,
     };
     let (peer, sender) = people(to, from);
-    chats.receive(peer, sender, text, timestamp, source);
+    Received {
+        peer,
+        sender,
+        text,
+        timestamp,
+        source,
+    }
+}
+
+fn receive(chats: &mut Conversations, row: Received) {
+    chats.receive(row.peer, row.sender, row.text, row.timestamp, row.source);
 }
 
 fn id(text: &CStr) -> Option<Uuid> {
@@ -400,7 +420,8 @@ impl Session {
 
     fn events(&mut self, chats: &mut Conversations, deferred: Vec<Event>) -> bool {
         let mut changed = false;
-        for event in deferred.into_iter().chain(self.events.try_iter()) {
+        let waiting: Vec<_> = self.events.try_iter().collect();
+        for event in deferred.into_iter().chain(waiting) {
             changed = true;
             match event {
                 Event::Active { .. } if self.cancelled => continue,
@@ -443,14 +464,15 @@ impl Session {
                     text,
                     timestamp,
                 } => {
-                    receive(chats, Target::Im(from.id), from, text, i64::from(timestamp));
+                    let to = Target::Im(from.id);
+                    receive(chats, received(to, from, text, i64::from(timestamp)));
                 }
                 Event::Message {
                     conversation,
                     from,
                     text,
                 } => {
-                    receive(chats, conversation, from, text, now());
+                    receive(chats, received(conversation, from, text, now()));
                 }
                 Event::Typing {
                     conversation,
@@ -486,20 +508,7 @@ impl Session {
                 Event::Closed(reason) => {
                     self.pictures = pictures::Pictures::default();
                     self.trust = None;
-                    if self.inbox_pending
-                        && !self.cancelled
-                        && let Some(events) = self.deferred.take()
-                    {
-                        self.interrupted.extend(events.into_iter().filter(|event| {
-                            matches!(
-                                event,
-                                Event::Message {
-                                    conversation: Target::Im(_),
-                                    ..
-                                } | Event::OfflineMessage { .. }
-                            )
-                        }));
-                    }
+                    self.hold();
                     self.inbox_pending = false;
                     for (_, pending) in self.pending.drain() {
                         chats.settle(pending, false);
@@ -532,12 +541,38 @@ impl Session {
                 }
             }
         }
-        // iOS can end the app before the next login, so save held messages once history is open.
-        if chats.has_history() && !self.interrupted.is_empty() {
-            let held = std::mem::take(&mut self.interrupted);
-            self.events(chats, held);
-        }
+        self.save_held(chats);
         changed
+    }
+
+    fn hold(&mut self) {
+        if !self.inbox_pending || self.cancelled {
+            return;
+        }
+        for event in self.deferred.iter_mut().flat_map(std::mem::take) {
+            self.interrupted.push(match event {
+                Event::Message {
+                    conversation: to @ Target::Im(_),
+                    from,
+                    text,
+                } => received(to, from, text, now()),
+                Event::OfflineMessage {
+                    from,
+                    text,
+                    timestamp,
+                } => received(Target::Im(from.id), from, text, i64::from(timestamp)),
+                _ => continue,
+            });
+        }
+    }
+
+    /// iOS can end the app before the next login, so save held messages once history is open.
+    fn save_held(&mut self, chats: &mut Conversations) {
+        while let Some(row) = self.interrupted.first().cloned()
+            && chats.receive_saved(row.peer, row.sender, row.text, row.timestamp, row.source)
+        {
+            self.interrupted.remove(0);
+        }
     }
 }
 
@@ -873,8 +908,10 @@ fn start_inbox(store: &mut Store, directory: &std::path::Path, saved: Uuid) {
                 .chats
                 .restore(directory, session.service, owner, saved);
         }
-        let mut deferred = std::mem::take(&mut session.interrupted);
-        deferred.extend(session.deferred.take().unwrap_or_default());
+        for row in std::mem::take(&mut session.interrupted) {
+            receive(&mut store.chats, row);
+        }
+        let deferred = session.deferred.take().unwrap_or_default();
         session.connection.offline_unconfirmed = session.client.start_inbox().is_err();
         session.events(&mut store.chats, deferred);
     }
@@ -889,7 +926,9 @@ extern "C" fn vesper_clear_history(store: &mut Store) {
         && session.avatar.is_some()
     {
         session.poll(&mut store.chats);
-        store.chats.clear_history();
+        if store.chats.clear_history() {
+            session.interrupted.clear();
+        }
     }
 }
 
@@ -984,6 +1023,12 @@ pub(super) extern "C" fn vesper_logout(store: &mut Store) {
 #[expect(unsafe_code)]
 #[unsafe(no_mangle)]
 pub(super) extern "C" fn vesper_sign_out(store: &mut Store) -> bool {
+    if let Some(session) = &mut store.session {
+        // Keep the direct messages that have already arrived.
+        session.poll(&mut store.chats);
+        session.hold();
+        session.save_held(&mut store.chats);
+    }
     let mut cleared = store.chats.end_session();
     if let Some(session) = &mut store.session {
         session.signed_out = true;
@@ -1436,6 +1481,26 @@ mod reconnect_tests {
             vesper_poll(store);
         }
 
+        fn say(&self, text: &str) {
+            let conversation = match text {
+                "nearby" => Target::Nearby,
+                _ => Target::Im(BEN),
+            };
+            let from = Speaker {
+                id: BEN,
+                name: "Ben".into(),
+                kind: SpeakerKind::Avatar,
+            };
+            let text = text.into();
+            self.events
+                .send(Event::Message {
+                    conversation,
+                    from,
+                    text,
+                })
+                .unwrap();
+        }
+
         fn fail(&self, store: &mut Store, end: End) {
             let warning = "synthetic";
             self.steps
@@ -1564,22 +1629,115 @@ mod reconnect_tests {
         assert_eq!(draft(&folder.resume(ADA).unwrap()), Some("unsent"));
     }
 
+    /// Enter the region, receive two direct messages and one nearby, and stop before the inbox.
+    fn enter_with_messages(store: &mut Store, id: Uuid) -> Attempt {
+        let attempt = Attempt::start(store, true);
+        attempt
+            .steps
+            .send(LoginStep::Finished(Ok(Accepted { id, trust: None })))
+            .unwrap();
+        attempt
+            .events
+            .send(Event::Active {
+                region: "test".into(),
+            })
+            .unwrap();
+        for text in ["first", "nearby", "second"] {
+            attempt.say(text);
+        }
+        attempt
+    }
+
+    fn direct(store: &mut Store) -> Vec<String> {
+        store.chats.open(Some(Person {
+            id: BEN.to_string(),
+            name: "Ben".into(),
+        }));
+        let chat = store.chats.active().unwrap();
+        chat.messages.iter().map(|row| row.text.clone()).collect()
+    }
+
+    #[test]
+    fn signing_out_while_reconnecting_keeps_messages_that_already_arrived() {
+        for polled in [false, true] {
+            for (id, kept) in [(ADA, true), (BEN, false)] {
+                let folder = Folder::new("sign-out");
+                let mut store = interrupted(&folder);
+                let attempt = enter_with_messages(&mut store, id);
+                if polled {
+                    vesper_poll(&mut store);
+                }
+                assert!(vesper_sign_out(&mut store));
+                // iOS may end the app before it polls again.
+                if polled {
+                    attempt.say("late");
+                    let closed = Event::Closed(CloseReason::LoggedOut);
+                    attempt.events.send(closed).unwrap();
+                    vesper_poll(&mut store);
+                }
+                drop(store);
+                let mut store = Store::default();
+                assert!(folder.resume_into(&mut store, ADA, BEN));
+                assert_eq!(draft(&store), None);
+                let expected: &[&str] = if kept { &["first", "second"] } else { &[] };
+                assert_eq!(direct(&mut store), expected);
+                store.chats.open(None);
+                let nearby = store.chats.active().unwrap();
+                assert!(nearby.draft.is_empty() && nearby.messages.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn a_message_waits_for_storage_that_fails_briefly() {
+        enum Then {
+            Reconnect,
+            SignOut,
+            Clear,
+        }
+        for then in [Then::Reconnect, Then::SignOut, Then::Clear] {
+            let folder = Folder::new("brief");
+            let mut store = interrupted(&folder);
+            let attempt = enter_with_messages(&mut store, ADA);
+            let closed = Event::Closed(CloseReason::ClosedBySimulator);
+            attempt.events.send(closed).unwrap();
+            // Nothing can be written while the folder is gone.
+            let moved = folder.0.with_extension("moved");
+            std::fs::rename(&folder.0, &moved).unwrap();
+            vesper_poll(&mut store);
+            assert!(!store.chats.saving());
+            std::fs::rename(&moved, &folder.0).unwrap();
+            let (saved, expected): (_, &[&str]) = match then {
+                Then::Reconnect => (SAVED, &["first", "second"]),
+                Then::SignOut => (BEN, &["first", "second"]),
+                Then::Clear => (SAVED, &[]),
+            };
+            match then {
+                Then::Reconnect => {}
+                Then::SignOut => assert!(vesper_sign_out(&mut store)),
+                Then::Clear => vesper_clear_history(&mut store),
+            }
+            Attempt::start(&mut store, true).accept(&mut store, ADA);
+            start_inbox(&mut store, &folder.0, saved);
+            assert!(store.chats.saving());
+            if !matches!(then, Then::SignOut) {
+                assert_eq!(draft(&store), Some("unsent"));
+            }
+            assert_eq!(direct(&mut store), expected);
+            drop(store);
+            let mut store = Store::default();
+            assert!(folder.resume_into(&mut store, ADA, saved));
+            assert_eq!(direct(&mut store), expected);
+        }
+    }
+
     #[test]
     fn a_held_message_survives_only_a_failed_clear() {
         for blocked in [true, false] {
             let folder = Folder::new(if blocked { "unclear" } else { "clear" });
             let mut store = interrupted(&folder);
             let attempt = Attempt::start(&mut store, true);
-            let message = Event::Message {
-                conversation: Target::Im(BEN),
-                from: Speaker {
-                    id: BEN,
-                    name: "Ben".into(),
-                    kind: SpeakerKind::Avatar,
-                },
-                text: "held".into(),
-            };
-            attempt.events.send(message).unwrap();
+            attempt.say("held");
             attempt.accept(&mut store, ADA);
             attempt
                 .events

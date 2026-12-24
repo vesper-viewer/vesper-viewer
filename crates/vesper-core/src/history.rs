@@ -33,6 +33,7 @@ pub(super) struct History {
     pub before: Option<u64>,
     file: Option<(PathBuf, String, Uuid)>,
     ended: bool,
+    optional: bool,
 }
 
 struct Place {
@@ -53,11 +54,14 @@ fn person(id: String, name: String) -> Result<Person> {
     Ok(Person { id, name })
 }
 
-/// Drafts, Nearby and places outlive only the session that wrote them. Opening for another
-/// session, or none, deletes them.
-fn open(directory: &Path, service: &str, owner: Uuid, session: Option<Uuid>) -> Result<Connection> {
+/// An error from `enter` undoes the upgrade and anything `enter` changed.
+fn open(
+    directory: &Path,
+    service: &str,
+    owner: Uuid,
+    enter: impl FnOnce(&Connection) -> Result<()>,
+) -> Result<Connection> {
     if owner.is_nil()
-        || session.is_some_and(|id| id.is_nil())
         || service.is_empty()
         || !directory.is_absolute()
         || !service.chars().all(char::is_alphanumeric)
@@ -97,24 +101,39 @@ fn open(directory: &Path, service: &str, owner: Uuid, session: Option<Uuid>) -> 
         2 => {}
         _ => return Err(Error::InvalidQuery),
     }
-    let session = session.map(|id| id.to_string());
-    let previous: Option<String> =
-        tx.query_row("SELECT session FROM account", [], |row| row.get(0))?;
-    if session.is_none() || session != previous {
-        tx.execute("DELETE FROM places", [])?;
-        tx.execute("DELETE FROM messages WHERE peer=''", [])?;
-        tx.execute("UPDATE account SET session=?", [session])?;
-    }
+    enter(&tx)?;
     tx.commit()?;
     Ok(db)
 }
 
+/// Drafts, Nearby and places outlive only the session that wrote them. Another session, or none,
+/// deletes them.
+fn enter(db: &Connection, session: Option<Uuid>) -> Result<()> {
+    if session.is_some_and(|id| id.is_nil()) {
+        return Err(Error::InvalidQuery);
+    }
+    let session = session.map(|id| id.to_string());
+    let previous: Option<String> =
+        db.query_row("SELECT session FROM account", [], |row| row.get(0))?;
+    if session.is_none() || session != previous {
+        db.execute("DELETE FROM places", [])?;
+        db.execute("DELETE FROM messages WHERE peer=''", [])?;
+        db.execute("UPDATE account SET session=?", [session])?;
+    }
+    Ok(())
+}
+
 /// The service refused this session or asked for a code. Returns whether that is saved, so the
-/// session can't reopen until the service accepts a login.
+/// session can't reopen until the service accepts a login. Any other session is left alone.
 pub fn withhold(directory: &Path, service: &str, owner: Uuid, session: Uuid) -> bool {
-    open(directory, service, owner, Some(session))
-        .and_then(|db| db.execute("UPDATE account SET withheld=1", []))
-        .is_ok()
+    open(directory, service, owner, |db| {
+        let sql = "UPDATE account SET withheld=1 WHERE session=?";
+        match db.execute(sql, [session.to_string()])? {
+            1 => Ok(()),
+            _ => Err(Error::QueryReturnedNoRows),
+        }
+    })
+    .is_ok()
 }
 
 fn source_name(source: Source) -> Result<&'static str> {
@@ -209,7 +228,9 @@ impl History {
         match action(self.db.as_mut()?) {
             Ok(value) => Some(value),
             Err(_) => {
-                self.db = None;
+                if !self.optional {
+                    self.db = None;
+                }
                 self.warning = Some(
                     "DM history unavailable. Changes won’t be saved. Check storage and sign in again.",
                 );
@@ -319,27 +340,35 @@ impl Conversations {
     /// Call once the service has confirmed the avatar and the app accepts the login.
     /// Keep the session ID with the saved login and drop it at sign-out.
     pub fn restore(&mut self, directory: &Path, service: &str, owner: Uuid, session: Uuid) {
-        if self.history.db.is_none() && self.history.warning.is_none() {
-            self.load(directory, service, owner, session);
+        if self.history.db.is_some() {
+            self.history.warning = None;
+        } else if self.history.warning.is_none() {
+            let db = open(directory, service, owner, |db| enter(db, Some(session)));
+            self.load(directory, service, owner, db);
         }
         self.history
             .run(|db| db.execute("UPDATE account SET withheld=0 WHERE withheld", []));
     }
 
-    /// Continue a session before any login. False if its login is withheld or its file can't open.
+    /// Continue a session before any login. False if its login is withheld or its file can't open,
+    /// which changes nothing.
     pub fn reopen(&mut self, directory: &Path, service: &str, owner: Uuid, session: Uuid) -> bool {
-        let withheld = open(directory, service, owner, Some(session))
-            .and_then(|db| db.query_row("SELECT withheld FROM account", [], |row| row.get(0)));
-        if !matches!(withheld, Ok(false)) {
+        let db = open(directory, service, owner, |db| {
+            if db.query_row("SELECT withheld FROM account", [], |row| row.get(0))? {
+                return Err(Error::InvalidQuery);
+            }
+            enter(db, Some(session))
+        });
+        if db.is_err() {
             return false;
         }
-        self.load(directory, service, owner, session);
+        self.load(directory, service, owner, db);
         self.saving()
     }
 
-    fn load(&mut self, directory: &Path, service: &str, owner: Uuid, session: Uuid) {
+    fn load(&mut self, directory: &Path, service: &str, owner: Uuid, db: Result<Connection>) {
         self.history.file = Some((directory.into(), service.into(), owner));
-        let Ok(db) = open(directory, service, owner, Some(session)) else {
+        let Ok(db) = db else {
             self.history.warning =
                 Some("Can’t open DM history. New messages won’t be saved. Sign in again to retry.");
             return;
@@ -412,7 +441,7 @@ impl Conversations {
             .file
             .as_ref()
             .is_none_or(|(directory, service, owner)| {
-                open(directory, service, *owner, None).is_ok()
+                open(directory, service, *owner, |db| enter(db, None)).is_ok()
             })
     }
 
@@ -480,12 +509,39 @@ impl Conversations {
         true
     }
 
-    /// Whether this account's history is open for new messages.
-    pub fn has_history(&self) -> bool {
-        self.history.db.is_some()
+    /// Receive a message only if it can be saved. A failure warns and changes nothing else, so the
+    /// caller can try again.
+    pub fn receive_saved(
+        &mut self,
+        peer: Option<Person>,
+        sender: Person,
+        text: String,
+        timestamp: i64,
+        source: Source,
+    ) -> bool {
+        if self.history.db.is_none() {
+            return false;
+        }
+        let (count, last_id, unread) = (self.conversations.len(), self.last_id, self.unread);
+        self.history.warning = None;
+        self.history.optional = true;
+        self.receive(peer, sender, text, timestamp, source);
+        self.history.optional = false;
+        if self.saving() {
+            return true;
+        }
+        self.conversations.truncate(count);
+        for chat in &mut self.conversations {
+            if chat.messages.pop_if(|row| row.id > last_id).is_some() {
+                chat.unread -= self.unread - unread;
+            }
+        }
+        (self.last_id, self.unread) = (last_id, unread);
+        false
     }
 
-    pub fn clear_history(&mut self) {
+    /// Returns whether every direct message is deleted.
+    pub fn clear_history(&mut self) -> bool {
         if self
             .history
             .run(|db| {
@@ -499,7 +555,7 @@ impl Conversations {
         {
             self.history.warning =
                 Some("Couldn’t clear DM history. Changes won’t be saved. Sign in again to retry.");
-            return;
+            return false;
         }
         for chat in &mut self.conversations {
             if chat.peer.is_some() {
@@ -511,6 +567,8 @@ impl Conversations {
             }
         }
         self.history.before = None;
+        self.history.warning = None;
         self.unread = 0;
+        true
     }
 }

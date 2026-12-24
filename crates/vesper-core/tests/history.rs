@@ -638,3 +638,62 @@ fn an_unresolved_friend_never_replaces_a_known_name() {
     let renamed = ("New name".to_owned(), "New name".to_owned());
     assert_eq!(names(&dir.login("proof", 1)), renamed);
 }
+
+#[test]
+fn a_refused_or_outdated_request_never_ends_the_saved_session() {
+    let dir = Folder::new();
+    let mut chats = dir.login("proof", 1);
+    chats.receive(None, peer(2), "nearby line".into(), 1, Source::Avatar);
+    chats.open(None);
+    chats.edit("unsent".into());
+    drop(chats);
+    let (owner, other) = (Uuid::from_u128(1), Uuid::from_u128(78));
+    let reopens = |session| {
+        let saved = fs::read(dir.database()).unwrap();
+        let opened = Conversations::default().reopen(&dir.0, "proof", owner, session);
+        assert_eq!(saved == fs::read(dir.database()).unwrap(), !opened);
+        opened
+    };
+
+    let saved = fs::read(dir.database()).unwrap();
+    assert!(!vesper_core::withhold(&dir.0, "proof", owner, other));
+    assert_eq!(saved, fs::read(dir.database()).unwrap());
+    assert!(vesper_core::withhold(&dir.0, "proof", owner, SESSION));
+    assert!(!reopens(other) && !reopens(SESSION));
+
+    let chats = dir.login("proof", 1);
+    assert_eq!(chats.active().unwrap().draft, "unsent");
+    assert_eq!(chats.active().unwrap().messages.len(), 1);
+}
+
+#[test]
+fn a_message_that_could_not_be_saved_can_be_received_again() {
+    let dir = Folder::new();
+    let mut chats = dir.login("proof", 1);
+    incoming(&mut chats, 2, "saved");
+    let receive = |chats: &mut Conversations, id, text: &str| {
+        chats.receive_saved(Some(peer(id)), peer(id), text.into(), 42, Source::Avatar)
+    };
+    let lock = Connection::open(dir.database()).unwrap();
+    for level in ["IMMEDIATE", "EXCLUSIVE"] {
+        lock.execute_batch(&format!("BEGIN {level}")).unwrap();
+        for id in [2, 3] {
+            assert!(!receive(&mut chats, id, "held"));
+            assert!(!chats.saving());
+        }
+        let state = chats.snapshot();
+        assert_eq!((state.unread, state.recent.len()), (1, 1));
+        assert_eq!(state.recent[0].last.text, "saved");
+        lock.execute_batch("ROLLBACK").unwrap();
+    }
+    for id in [2, 3] {
+        assert!(receive(&mut chats, id, "held"));
+        assert!(chats.saving());
+    }
+    for chats in [chats, dir.login("proof", 1)] {
+        let state = chats.snapshot();
+        assert_eq!((state.unread, state.recent.len()), (3, 2));
+        assert!(state.recent.iter().all(|row| row.last.text == "held"));
+    }
+    assert!(!receive(&mut Conversations::default(), 2, "no history"));
+}
