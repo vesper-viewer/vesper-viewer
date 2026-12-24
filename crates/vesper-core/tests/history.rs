@@ -258,7 +258,12 @@ fn a_picture_needs_a_direct_avatar_exchange_even_after_restore() {
         chats.receive(Some(peer(2)), peer(2), "notice".into(), 2, source);
     }
     assert!(!chats.has_direct_messages(&id));
+    assert!(!chats.snapshot().recent[0].direct);
     incoming(&mut chats, 2, "/me waves");
+    let snapshot = chats.snapshot();
+    assert_eq!(snapshot.recent.len(), 1);
+    assert_eq!(snapshot.recent[0].peer.id, id);
+    assert!(snapshot.recent[0].direct);
     chats.open(Some(peer(3)));
     chats.edit("/me nods".into());
     let sent = chats.accepted(3);
@@ -267,6 +272,7 @@ fn a_picture_needs_a_direct_avatar_exchange_even_after_restore() {
     drop(chats);
 
     let mut restored = dir.login("proof", 1);
+    assert!(restored.snapshot().recent.iter().all(|row| row.direct));
     assert!(restored.has_direct_messages(&id));
     assert!(restored.has_direct_messages(&peer(3).id));
     assert!(!restored.has_direct_messages(&peer(4).id));

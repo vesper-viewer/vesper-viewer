@@ -76,6 +76,7 @@ pub struct Conversation {
 pub struct Recent<'a> {
     pub peer: &'a Person,
     pub last: &'a Message,
+    pub direct: bool,
     pub unread: usize,
 }
 
@@ -358,6 +359,7 @@ impl Conversations {
                 Some(Recent {
                     peer: conversation.peer.as_ref()?,
                     last: conversation.messages.last()?,
+                    direct: conversation.direct,
                     unread: conversation.unread,
                 })
             })

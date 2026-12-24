@@ -77,6 +77,7 @@ struct Message: Decodable, Identifiable {
 struct Recent: Decodable {
     let peer: Person
     let last: Message
+    let direct: Bool
     let unread: Int
 }
 

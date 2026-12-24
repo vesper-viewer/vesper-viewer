@@ -127,7 +127,10 @@ private struct ChatsList: View {
                     }
                     Button { chats.open(row.peer) } label: {
                         HStack(spacing: 11) {
-                            Avatar(chats: chats, person: row.peer, online: presence(row.peer), size: 45)
+                            Avatar(
+                                chats: chats, person: row.peer, online: presence(row.peer),
+                                size: 45, direct: row.direct
+                            )
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(row.peer.name).font(.callout.weight(.semibold))
                                 Text("\(row.last.previewPrefix)\(row.last.renderedText)")
@@ -194,8 +197,13 @@ private struct Avatar: View {
     let person: Person
     let online: Bool?
     let size: CGFloat
+    var direct = false
     @State private var picture: CGImage?
     @State private var visible = false
+
+    private var pictureID: String? {
+        visible && (online != nil || direct) ? person.id : nil
+    }
 
     var body: some View {
         let image = picture.map { Image(decorative: $0, scale: 1) } ?? Image("av\(person.paletteIndex)")
@@ -217,12 +225,12 @@ private struct Avatar: View {
                 }
                 return viewport.intersects(geometry.frame(in: .local))
             } action: { visible = $0 }
-            .task(id: visible ? person.id : nil) {
-                guard visible else {
+            .task(id: pictureID) {
+                guard let pictureID else {
                     picture = nil
                     return
                 }
-                guard let image = await chats.picture(for: person.id), !Task.isCancelled else { return }
+                guard let image = await chats.picture(for: pictureID), !Task.isCancelled else { return }
                 picture = image
             }
             #endif
