@@ -104,8 +104,8 @@ struct Keychain {
         return (username, try SavedLogin.decode(data))
     }
 
-    private func update(_ account: String, _ change: (inout SavedLogin) -> Void) throws {
-        guard case (let username, var saved)? = try read(), username.utf8.elementsEqual(account.utf8) else { return }
+    private func update(where matches: (String) -> Bool, _ change: (inout SavedLogin) -> Void) throws {
+        guard case (let username, var saved)? = try read(), matches(username) else { return }
         change(&saved)
         try write(saved, for: username)
     }
@@ -130,12 +130,17 @@ struct Keychain {
     }
 
     func invalidate(for account: String) throws {
-        try update(account) { $0.trust = nil }
+        try update(where: { $0.utf8.elementsEqual(account.utf8) }) { $0.trust = nil }
+    }
+
+    func session(where matches: (String) -> Bool) throws -> SavedSession? {
+        guard let (username, saved) = try read(), matches(username) else { return nil }
+        return saved.session
     }
 
     /// Keep this login's chats closed on this iPhone until the service accepts it again.
-    func withhold(for account: String, keepingTrust: Bool) throws {
-        try update(account) {
+    func withhold(keepingTrust: Bool, where matches: (String) -> Bool) throws {
+        try update(where: matches) {
             $0.session?.accepted = false
             if !keepingTrust { $0.trust = nil }
         }

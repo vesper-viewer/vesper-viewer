@@ -46,6 +46,8 @@ The Rust library `vesper-core` owns conversations, drafts and unread counts. It 
 
 The saved login holds the ID of the session it last reached. `vesper-core` restores drafts, Nearby and places only for that ID and deletes them for any other. Sign-out removes the ID first, so a failed or interrupted deletion can’t bring them back.
 
+A refused login or a request for a code is saved with the login, or in the history file if the Keychain fails. Either one keeps those chats closed on relaunch until a login succeeds. If neither can be saved, Cove warns that the chats may show when you reopen it.
+
 History files upgrade in place to version 2 and can’t go back. An earlier build warns that it can’t open one and doesn’t save the messages it receives or sends. The direct messages already in the file return with the newer build.
 
 ## Development

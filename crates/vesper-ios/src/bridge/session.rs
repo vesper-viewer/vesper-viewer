@@ -120,6 +120,7 @@ pub(super) struct Session {
     reply: Option<Sender<String>>,
     trust: Option<(String, i64)>,
     cancelled: bool,
+    signed_out: bool,
     inbox_pending: bool,
     events: Receiver<Event>,
     pending: HashMap<SendId, Pending>,
@@ -313,6 +314,7 @@ impl Session {
             reply: None,
             trust: None,
             cancelled: false,
+            signed_out: false,
             inbox_pending: false,
             events,
             connection: Connection::default(),
@@ -639,6 +641,17 @@ fn account_name(username: &str) -> Option<(&str, &str)> {
     (valid(first) && valid(last)).then_some((first, last))
 }
 
+#[expect(unsafe_code)]
+#[unsafe(no_mangle)]
+pub(super) unsafe extern "C" fn vesper_same_account(a: *const c_char, b: *const c_char) -> bool {
+    // SAFETY: Swift lends both null-terminated strings until this call returns.
+    let (a, b) = unsafe { (CStr::from_ptr(a), CStr::from_ptr(b)) };
+    let (Ok(a), Ok(b)) = (a.to_str(), b.to_str()) else {
+        return false;
+    };
+    account_name(a).is_some_and(|account| account_name(b) == Some(account))
+}
+
 fn begin(
     store: &mut Store,
     username: &CStr,
@@ -675,9 +688,14 @@ fn begin(
 }
 
 /// Reconnecting with the login saved for these chats keeps them in view.
-/// Any other login hides them until the service confirms the avatar.
+/// Any other login hides them until the service confirms the avatar. Signing out ends them.
 fn replace_session(store: &mut Store, mut session: Session, reconnect: bool) {
     if let Some(previous) = store.session.take() {
+        if previous.signed_out {
+            store.chats = Conversations::default();
+            store.session = Some(session);
+            return;
+        }
         if reconnect && session.service == previous.service {
             session.avatar = previous.avatar;
             session.interrupted = previous.interrupted;
@@ -720,9 +738,11 @@ fn resume(
     else {
         return false;
     };
+    if store.session.is_some() {
+        return false;
+    }
     let mut chats = Conversations::default();
-    chats.restore(std::path::Path::new(directory), service, owner, saved);
-    if store.session.is_some() || !chats.saving() {
+    if !chats.reopen(std::path::Path::new(directory), service, owner, saved) {
         return false;
     }
     let (client, events) = Client::new();
@@ -758,6 +778,36 @@ pub(super) unsafe extern "C" fn vesper_resume_ios(
     saved: *const c_char,
 ) -> bool {
     resume(store, SECOND_LIFE, directory, avatar, saved)
+}
+
+/// Returns whether these chats stay closed until the service accepts a login.
+#[expect(unsafe_code)]
+#[unsafe(no_mangle)]
+pub(super) unsafe extern "C" fn vesper_withhold(
+    store: &Store,
+    directory: *const c_char,
+    avatar: *const c_char,
+    saved: *const c_char,
+) -> bool {
+    // SAFETY: Swift lends all three null-terminated strings until this call returns.
+    let (directory, avatar, saved) = unsafe {
+        (
+            CStr::from_ptr(directory),
+            CStr::from_ptr(avatar),
+            CStr::from_ptr(saved),
+        )
+    };
+    let (Some(session), Ok(directory), Some(owner), Some(saved)) =
+        (&store.session, directory.to_str(), id(avatar), id(saved))
+    else {
+        return false;
+    };
+    vesper_core::withhold(
+        std::path::Path::new(directory),
+        session.service,
+        owner,
+        saved,
+    )
 }
 
 #[expect(unsafe_code)]
@@ -834,8 +884,9 @@ extern "C" fn vesper_clear_history(store: &mut Store) {
         && session.avatar.is_some()
     {
         session.poll(&mut store.chats);
-        session.interrupted.clear();
-        store.chats.clear_history();
+        if store.chats.clear_history() {
+            session.interrupted.clear();
+        }
     }
 }
 
@@ -931,12 +982,11 @@ pub(super) extern "C" fn vesper_logout(store: &mut Store) {
 #[unsafe(no_mangle)]
 pub(super) extern "C" fn vesper_sign_out(store: &mut Store) -> bool {
     let mut cleared = store.chats.end_session();
-    if let Some(Session {
-        returning: Some(hidden),
-        ..
-    }) = &mut store.session
-    {
-        cleared &= hidden.chats.end_session();
+    if let Some(session) = &mut store.session {
+        session.signed_out = true;
+        if let Some(hidden) = &mut session.returning {
+            cleared &= hidden.chats.end_session();
+        }
     }
     vesper_logout(store);
     cleared
@@ -968,8 +1018,11 @@ pub(super) extern "C" fn vesper_profile(store: &mut Store, message: u64) {
 const SAVED: Uuid = Uuid::from_u128(77);
 
 #[cfg(test)]
+const TEST_SERVICE: &str = "proof";
+
+#[cfg(test)]
 fn test_session(events: Receiver<Event>) -> Session {
-    Session::new(Client::new().0.into(), events, "proof")
+    Session::new(Client::new().0.into(), events, TEST_SERVICE)
 }
 
 #[cfg(test)]
@@ -1014,9 +1067,16 @@ mod login_tests {
 
     #[test]
     fn single_and_legacy_account_names_reach_the_same_identity() {
-        for name in ["Ada", "Ada Resident", " Ada.Resident "] {
-            assert_eq!(account_name(name), Some(("Ada", "Resident")));
+        let same = |a: &CStr, b: &CStr| unsafe { vesper_same_account(a.as_ptr(), b.as_ptr()) };
+        for name in [c"Ada", c"Ada Resident", c" Ada.Resident "] {
+            assert_eq!(
+                account_name(name.to_str().unwrap()),
+                Some(("Ada", "Resident"))
+            );
+            assert!(same(c"Ada Resident", name));
+            assert!(!same(c"Ada Lane", name) && !same(name, c"Ben Resident"));
         }
+        assert!(!same(c"", c""));
         assert_eq!(account_name("Lex.Lane"), Some(("Lex", "Lane")));
         for invalid in [
             "",
@@ -1309,20 +1369,33 @@ mod reconnect_tests {
         }
 
         fn resume(&self, owner: Uuid) -> Option<Store> {
-            let text = |s: &str| std::ffi::CString::new(s).unwrap();
-            let directory = text(self.0.to_str().unwrap());
-            let (avatar, saved) = (text(&owner.to_string()), text(&SAVED.to_string()));
             let mut store = Store::default();
-            unsafe {
-                vesper_resume(
-                    &mut store,
-                    directory.as_ptr(),
-                    avatar.as_ptr(),
-                    saved.as_ptr(),
-                    false,
-                )
-            }
-            .then_some(store)
+            self.resume_into(&mut store, owner, SAVED).then_some(store)
+        }
+
+        fn text(&self, owner: Uuid, saved: Uuid) -> [std::ffi::CString; 3] {
+            [
+                self.0.to_str().unwrap().into(),
+                owner.to_string(),
+                saved.to_string(),
+            ]
+            .map(|text| std::ffi::CString::new(text).unwrap())
+        }
+
+        fn withhold(&self, store: &Store, owner: Uuid) -> bool {
+            let [directory, avatar, saved] = self.text(owner, SAVED);
+            unsafe { vesper_withhold(store, directory.as_ptr(), avatar.as_ptr(), saved.as_ptr()) }
+        }
+
+        fn resume_into(&self, store: &mut Store, owner: Uuid, saved: Uuid) -> bool {
+            let [directory, avatar, saved] = self.text(owner, saved);
+            resume(
+                store,
+                TEST_SERVICE,
+                directory.as_ptr(),
+                avatar.as_ptr(),
+                saved.as_ptr(),
+            )
         }
     }
 
@@ -1440,21 +1513,87 @@ mod reconnect_tests {
             Attempt::start(&mut store, false).accept(&mut store, ADA);
             assert_eq!(draft(&store), Some("unsent"));
         }
-        let hidden = Folder::new("missing").0.join("missing");
+    }
+
+    #[test]
+    fn a_withheld_session_reopens_only_after_an_accepted_login() {
+        let folder = Folder::new("withheld");
+        let mut store = interrupted(&folder);
+        Attempt::start(&mut store, true).fail(&mut store, End::Refused);
+        assert!(folder.withhold(&store, ADA));
+        // The app can end here. Nothing in memory may be needed to keep the chats closed.
+        for _ in 0..2 {
+            assert!(folder.resume(ADA).is_none());
+        }
+        assert!(folder.resume(BEN).is_some());
+
+        // Logging in again, in the same launch or a later one, brings the drafts back.
+        for mut store in [store, Store::default()] {
+            let attempt = Attempt::start(&mut store, false);
+            assert!(folder.withhold(&store, ADA));
+            attempt.accept(&mut store, ADA);
+            start_inbox(&mut store, &folder.0, SAVED);
+            assert_eq!(draft(&store), Some("unsent"));
+            drop(store);
+            assert_eq!(draft(&folder.resume(ADA).unwrap()), Some("unsent"));
+        }
+
+        let file = folder.0.join(format!("{TEST_SERVICE}-{ADA}.sqlite"));
+        std::fs::write(file, b"unreadable").unwrap();
+        assert!(!folder.withhold(&interrupted(&Folder::new("other-file")), ADA));
+    }
+
+    #[test]
+    fn a_declined_resume_changes_nothing() {
+        let folder = Folder::new("declined");
         let mut store = Store::default();
-        let path = std::ffi::CString::new(hidden.to_str().unwrap()).unwrap();
-        let avatar = std::ffi::CString::new(ADA.to_string()).unwrap();
-        let saved = std::ffi::CString::new(SAVED.to_string()).unwrap();
-        assert!(!unsafe {
-            vesper_resume(
-                &mut store,
-                path.as_ptr(),
-                avatar.as_ptr(),
-                saved.as_ptr(),
-                false,
-            )
-        });
+        let blocked = folder.0.join(format!("{TEST_SERVICE}-{ADA}.sqlite"));
+        std::fs::create_dir(&blocked).unwrap();
+        assert!(!folder.resume_into(&mut store, ADA, SAVED));
         assert!(store.session.is_none());
+        std::fs::remove_dir(&blocked).unwrap();
+
+        // Another session ID would delete these drafts.
+        let mut store = interrupted(&folder);
+        assert!(!folder.resume_into(&mut store, ADA, BEN));
+        assert_eq!(draft(&store), Some("unsent"));
+        drop(store);
+        assert_eq!(draft(&folder.resume(ADA).unwrap()), Some("unsent"));
+    }
+
+    #[test]
+    fn a_held_message_survives_only_a_failed_clear() {
+        for blocked in [true, false] {
+            let folder = Folder::new(if blocked { "unclear" } else { "clear" });
+            let mut store = interrupted(&folder);
+            let attempt = Attempt::start(&mut store, true);
+            let message = Event::Message {
+                conversation: Target::Im(BEN),
+                from: Speaker {
+                    id: BEN,
+                    name: "Ben".into(),
+                    kind: SpeakerKind::Avatar,
+                },
+                text: "held".into(),
+            };
+            attempt.events.send(message).unwrap();
+            attempt.accept(&mut store, ADA);
+            attempt
+                .events
+                .send(Event::Closed(CloseReason::TimedOut))
+                .unwrap();
+            vesper_poll(&mut store);
+            if blocked {
+                let file = folder.0.join(format!("{TEST_SERVICE}-{ADA}.sqlite"));
+                std::fs::write(file, b"unreadable").unwrap();
+            }
+            vesper_clear_history(&mut store);
+            assert_eq!(store.chats.saving(), !blocked);
+            Attempt::start(&mut store, true).accept(&mut store, ADA);
+            start_inbox(&mut store, &folder.0, SAVED);
+            let recent = store.chats.snapshot().recent;
+            assert_eq!(recent.iter().any(|chat| chat.last.text == "held"), blocked);
+        }
     }
 
     #[test]
@@ -1472,8 +1611,17 @@ mod reconnect_tests {
             assert!(!vesper_sign_out(&mut store));
             std::fs::rename(&moved, &folder.0).unwrap();
             assert!(vesper_sign_out(&mut store));
-            drop(store);
             assert_eq!(draft(&folder.resume(ADA).unwrap()), None);
+            for reconnect in [true, false] {
+                Attempt::start(&mut store, reconnect).accept(&mut store, ADA);
+                start_inbox(&mut store, &folder.0, BEN);
+                assert_eq!(draft(&store), None);
+                store.chats.open(None);
+                assert_eq!(draft(&store), Some(""));
+                store.chats.edit("new session".into());
+                assert!(vesper_sign_out(&mut store));
+                store.session.as_mut().unwrap().connection.end = Some(End::Ended);
+            }
         }
     }
 }

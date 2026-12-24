@@ -183,7 +183,7 @@ elif tool == "docker" and args[0] == "exec" and "cat" in args:
         for user, count in zip("baaabaabb", [0, 2, 0, 0, 0, 1, 0, 0, 0]):
             print(f"Retrieved {count} for {user * 36}")
     else:
-        removals = {"Ada": 7, "Ben": 5} if local_chat else {"Ada": 6}
+        removals = {"Ada": 7, "Ben": 5} if local_chat else {"Ada": 10}
         for name in ("Ada", "Ben", "Bea", "Cal", "Dee"):
             avatar = name[0].lower() * 36
             print(f"Account {name} Resident {avatar} created successfully")

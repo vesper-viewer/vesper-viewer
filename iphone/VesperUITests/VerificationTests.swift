@@ -253,8 +253,60 @@ final class VerificationTests: XCTestCase {
         enter(password)
         waitForCode()
         XCTAssertEqual(remember.value as? String, "1")
-        app.buttons["Cancel"].tap()
-        assertEmptyForm()
+        setRemember(false)
+        answer()
+        XCTAssertTrue(app.buttons["Nearby"].waitForExistence(timeout: 75))
+        app.buttons["Nearby"].tap()
+        composer.tap()
+        composer.typeText("Held draft")
+
+        // The same account typed another way, from the form shown when its chats can't open.
+        app.launchEnvironment["COVE_HISTORY_UNAVAILABLE"] = "1"
+        try await endSession()
+        assertSavedForm()
+        enter(password, account: " Ada.Resident ")
+        waitForCode()
+        app.launchEnvironment["COVE_HISTORY_UNAVAILABLE"] = nil
+        try await reopenOffline("retyped-reopened")
+        logIn.tap()
+        answer()
+        waitUntilOnline()
+        XCTAssertEqual(composer.value as? String, "Held draft")
+
+        // The Keychain fails just as the service asks for a code, and iOS ends the app before it recovers.
+        app.launchEnvironment["COVE_KEYCHAIN_UNAVAILABLE"] = "1"
+        try await endSession()
+        XCTAssertTrue(app.staticTexts["Couldn’t update your saved login. Try logging in again."].waitForExistence(timeout: 75))
+        assertSavedForm()
+        capture("keychain-unavailable")
+        app.launchEnvironment["COVE_KEYCHAIN_UNAVAILABLE"] = nil
+        try await reopenOffline("keychain-reopened")
+        logIn.tap()
+        answer()
+        waitUntilOnline()
+        XCTAssertEqual(composer.value as? String, "Held draft")
+
+        // Sign out while a login is still waiting, then let it fail.
+        try await region("end-session")
+        XCTAssertTrue(reconnect.waitForExistence(timeout: 15))
+        try await region("hold-login")
+        reconnect.tap()
+        XCTAssertTrue(reconnecting.waitForExistence(timeout: 5))
+        app.buttons["Sign out"].tap()
+        XCTAssertTrue(reconnecting.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(composer.exists)
+        capture("held-sign-out")
+        try await region("release-login")
+        assertSavedForm()
+        logIn.tap()
+        answer()
+        XCTAssertTrue(app.buttons["Nearby"].waitForExistence(timeout: 75))
+        XCTAssertFalse(composer.exists)
+        app.buttons["Nearby"].tap()
+        XCTAssertNotEqual(composer.value as? String, "Held draft")
+        capture("held-signed-out-nearby")
+        app.buttons["Sign out"].tap()
+        assertSavedForm()
     }
 
     private func checkPicture(_ button: XCUIElement, orange: Bool, recent: Bool = false) async throws {

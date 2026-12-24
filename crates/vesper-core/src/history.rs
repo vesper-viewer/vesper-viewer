@@ -21,6 +21,7 @@ const HISTORY: &str = "
 // Where the account's session left off. An empty peer means Nearby, here and in messages.
 const PLACES: &str = "
     ALTER TABLE account ADD COLUMN session TEXT;
+    ALTER TABLE account ADD COLUMN withheld INTEGER NOT NULL DEFAULT 0;
     CREATE TABLE places(peer TEXT PRIMARY KEY, name TEXT NOT NULL, draft TEXT NOT NULL,
                         reading INTEGER, open INTEGER NOT NULL);
     UPDATE account SET version=2;";
@@ -106,6 +107,14 @@ fn open(directory: &Path, service: &str, owner: Uuid, session: Option<Uuid>) -> 
     }
     tx.commit()?;
     Ok(db)
+}
+
+/// The service refused this session or asked for a code. Returns whether that is saved, so the
+/// session can't reopen until the service accepts a login.
+pub fn withhold(directory: &Path, service: &str, owner: Uuid, session: Uuid) -> bool {
+    open(directory, service, owner, Some(session))
+        .and_then(|db| db.execute("UPDATE account SET withheld=1", []))
+        .is_ok()
 }
 
 fn source_name(source: Source) -> Result<&'static str> {
@@ -310,9 +319,25 @@ impl Conversations {
     /// Call once the service has confirmed the avatar and the app accepts the login.
     /// Keep the session ID with the saved login and drop it at sign-out.
     pub fn restore(&mut self, directory: &Path, service: &str, owner: Uuid, session: Uuid) {
-        if self.history.db.is_some() || self.history.warning.is_some() {
-            return;
+        if self.history.db.is_none() && self.history.warning.is_none() {
+            self.load(directory, service, owner, session);
         }
+        self.history
+            .run(|db| db.execute("UPDATE account SET withheld=0 WHERE withheld", []));
+    }
+
+    /// Continue a session before any login. False if its login is withheld or its file can't open.
+    pub fn reopen(&mut self, directory: &Path, service: &str, owner: Uuid, session: Uuid) -> bool {
+        let withheld = open(directory, service, owner, Some(session))
+            .and_then(|db| db.query_row("SELECT withheld FROM account", [], |row| row.get(0)));
+        if !matches!(withheld, Ok(false)) {
+            return false;
+        }
+        self.load(directory, service, owner, session);
+        self.saving()
+    }
+
+    fn load(&mut self, directory: &Path, service: &str, owner: Uuid, session: Uuid) {
         self.history.file = Some((directory.into(), service.into(), owner));
         let Ok(db) = open(directory, service, owner, Some(session)) else {
             self.history.warning =
@@ -455,7 +480,8 @@ impl Conversations {
         true
     }
 
-    pub fn clear_history(&mut self) {
+    /// Returns whether every direct message is deleted.
+    pub fn clear_history(&mut self) -> bool {
         if self
             .history
             .run(|db| {
@@ -469,7 +495,7 @@ impl Conversations {
         {
             self.history.warning =
                 Some("Couldn’t clear DM history. Changes won’t be saved. Sign in again to retry.");
-            return;
+            return false;
         }
         for chat in &mut self.conversations {
             if chat.peer.is_some() {
@@ -482,5 +508,6 @@ impl Conversations {
         }
         self.history.before = None;
         self.unread = 0;
+        true
     }
 }

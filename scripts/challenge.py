@@ -145,15 +145,19 @@ class Challenge(http.server.BaseHTTPRequestHandler):
             )
             self.respond(f"<llsd><map><key>agents</key><array>{rows}</array></map></llsd>".encode())
             return
-        if self.path == "/end-session" and self.server.answers in (6, 7):
-            self.server.unavailable = self.server.answers == 7
+        if self.path == "/end-session" and self.server.answers in range(6, 11):
+            self.server.unavailable = self.server.answers in (7, 8)
             self.server.end_session()
             self.send_response(204)
             self.end_headers()
             return
-        if self.path in ("/unavailable", "/lock-history", "/unlock-history"):
-            if self.path == "/unavailable":
+        if self.path in ("/unavailable", "/hold-login", "/release-login", "/lock-history", "/unlock-history"):
+            if self.path in ("/unavailable", "/hold-login"):
                 self.server.unavailable = True
+                if self.path == "/hold-login":
+                    self.server.released.clear()
+            elif self.path == "/release-login":
+                self.server.released.set()
             elif self.path == "/lock-history":
                 self.server.lock_history()
             else:
@@ -198,6 +202,8 @@ class Challenge(http.server.BaseHTTPRequestHandler):
             raise ValueError("Unexpected device trust")
         if not token and self.server.unavailable:
             self.server.unavailable = False
+            if not self.server.released.wait(timeout=30):
+                raise TimeoutError("Login release")
             self.server.events.append("unavailable")
             self.send_error(503)
             return
@@ -263,6 +269,8 @@ class Server(http.server.ThreadingHTTPServer):
         self.connections = self.requests = self.answers = 0
         self.events = []
         self.unavailable = False
+        self.released = threading.Event()
+        self.released.set()
         self.expected_grant = ""
         self.failed = False
 
@@ -342,7 +350,10 @@ def walkthrough(device, directory, password, run_ui, region, check_removals, pee
                             "challenge", "accept", "challenge", "accept",
                             "unavailable", "challenge", "unavailable", "challenge", "reject",
                             "unavailable", "challenge", "accept", "challenge", "accept", "unavailable", "reuse", "switch", "reuse",
-                            "challenge", "challenge", "challenge"]
+                            "challenge", "challenge", "challenge", "accept",
+                            "unavailable", "challenge", "unavailable", "challenge", "accept",
+                            "challenge", "unavailable", "challenge", "accept",
+                            "unavailable", "challenge", "accept"]
                 assert server.show.is_set() and server.sent == set(pictures) and server.missing
                 assert server.downloaded == set(thumbnails)
                 assert server.reconnected

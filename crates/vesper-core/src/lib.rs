@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 mod history;
+pub use history::withhold;
 
 use serde::Serialize;
 use std::cmp::Reverse;

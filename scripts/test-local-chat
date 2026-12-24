@@ -174,7 +174,7 @@ def main():
         if args.mfa:
             from challenge import walkthrough
             walkthrough(args.mfa[0], Path(args.mfa[1]), password, run_ui, region, check_removals, ids[1:])
-            check_removals(region, "Ada", 6)
+            check_removals(region, "Ada", 10)
             return
         if args.iphone:
             iphone(args.iphone[0], Path(args.iphone[1]), binary, password, ids[0], region)

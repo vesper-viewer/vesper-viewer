@@ -283,23 +283,27 @@ struct CheckLogin {
     }
 
     static func hideChatsUntilAccepted() async {
-        let keychain = Keychain()
-        keychain.session = SavedSession(accepted: false)
-        let fixture = Environment()
-        fixture.vendor = UUID()
-        fixture.failures = [Disconnected(link: .interrupted("Offline"))]
-        let signIn = SignIn(keychain: keychain, login: fixture.login, resume: { _ in
-            fatalError("Opened chats the service has not accepted")
-        })
-        signIn.isActive = true
-        guard case .connecting = signIn.phase else { fatalError("Expected a login") }
-        await finish(signIn)
-        guard case .failed("Offline") = signIn.phase else { fatalError("Expected the login form") }
-        precondition(signIn.canSubmit && signIn.usesSavedPassword)
-        signIn.submit()
-        await finish(signIn)
-        guard case .signedIn = signIn.phase else { fatalError("Expected a login") }
-        precondition(fixture.requests == 1)
+        // Either the saved login or the history file can hold the refusal.
+        for accepted in [false, true] {
+            let keychain = Keychain()
+            keychain.session = SavedSession(accepted: accepted)
+            let fixture = Environment()
+            fixture.vendor = UUID()
+            fixture.failures = [Disconnected(link: .interrupted("Offline"))]
+            let signIn = SignIn(keychain: keychain, login: fixture.login, resume: { _ in
+                precondition(accepted, "Opened chats the service has not accepted")
+                return nil
+            })
+            signIn.isActive = true
+            guard case .connecting = signIn.phase else { fatalError("Expected a login") }
+            await finish(signIn)
+            guard case .failed("Offline") = signIn.phase else { fatalError("Expected the login form") }
+            precondition(signIn.canSubmit && signIn.usesSavedPassword)
+            signIn.submit()
+            await finish(signIn)
+            guard case .signedIn = signIn.phase else { fatalError("Expected a login") }
+            precondition(fixture.requests == 1)
+        }
     }
 
     static func finish(_ signIn: SignIn) async {

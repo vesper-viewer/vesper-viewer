@@ -252,13 +252,25 @@ final class Chats {
         throw LoginFailure("Couldn’t read the session.")
     }
 
-    /// The service declined to let this login in as it stands.
+    /// The service declined to let this login in as it stands. If the Keychain can't record that,
+    /// the history file can.
     private func withhold(_ credentials: Credentials, _ keychain: Keychain, keepingTrust: Bool) async throws {
         do {
-            try keychain.withhold(for: credentials.username, keepingTrust: keepingTrust)
+            #if COVE_PROOF
+            if ProcessInfo.processInfo.environment["COVE_KEYCHAIN_UNAVAILABLE"] == "1" {
+                throw LoginFailure("Synthetic Keychain failure")
+            }
+            #endif
+            try keychain.withhold(keepingTrust: keepingTrust) { vesper_same_account($0, credentials.username) }
         } catch {
+            var hidden = true
+            if let saved = attempt?.session, saved.accepted {
+                hidden = historyDirectory().map { vesper_withhold(store, $0, saved.avatar, saved.id.uuidString) } ?? false
+            }
             _ = await logout()
-            throw LoginFailure("Couldn’t update your saved login. Try logging in again.")
+            throw LoginFailure(hidden
+                ? "Couldn’t update your saved login. Try logging in again."
+                : "Couldn’t update your saved login. Vesper may show this account’s chats when you reopen it.")
         }
     }
 

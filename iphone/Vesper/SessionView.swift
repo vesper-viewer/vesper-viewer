@@ -55,6 +55,8 @@ struct LoginAttempt {
     let device: Data
     let remember: Bool
     let usedTrust: Bool
+    /// What this account's chats would reopen from.
+    let session: SavedSession?
 
     init(_ keychain: Keychain, _ credentials: Credentials, _ device: Data,
          begin: (String) -> Bool) throws {
@@ -62,6 +64,7 @@ struct LoginAttempt {
         let (remember, trust) = try keychain.options(for: credentials.username, device: device)
         self.remember = remember
         usedTrust = trust != nil
+        session = try keychain.session { vesper_same_account($0, credentials.username) }
         guard begin(trust?.value ?? "") else {
             throw LoginFailure("Enter a username or first and last name, and a password.")
         }
@@ -102,7 +105,8 @@ private final class ChatSession {
         do {
             try await chats.connect(credentials, service: service, reconnecting: reconnecting)
         } catch {
-            self.chats = previous
+            // Signing out can close these chats first.
+            if self.chats === chats { self.chats = previous }
             throw error
         }
         #if COVE_PROOF

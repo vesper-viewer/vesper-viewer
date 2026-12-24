@@ -28,6 +28,10 @@ bool vesper_login(VesperStore *store, const char *username, const char *password
 bool vesper_resume(VesperStore *store, const char *directory, const char *avatar, const char *session, bool https);
 #endif
 #if defined(COVE_PROOF) || defined(COVE_DEVICE)
+// Whether two usernames log in to the same account, however they are typed.
+bool vesper_same_account(const char *a, const char *b);
+// Keep a refused session closed at later launches until a login succeeds. False if that can’t be saved.
+bool vesper_withhold(const VesperStore *store, const char *directory, const char *avatar, const char *session);
 int64_t vesper_take_trust(VesperStore *store, uint8_t *output, size_t capacity);
 bool vesper_needs_code(const VesperStore *store);
 bool vesper_verify(VesperStore *store, const char *code);
