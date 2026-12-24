@@ -170,7 +170,8 @@ final class Chats {
         refresh()
     }
 
-    func edit(_ draft: String) {
+    func edit(_ draft: String, in conversation: Conversation) {
+        guard current(conversation) != nil else { return }
         let saved = draft.utf8CString.withUnsafeBytes { bytes in
             vesper_edit(store, bytes.bindMemory(to: UInt8.self).baseAddress!, bytes.count - 1)
         }
@@ -179,13 +180,18 @@ final class Chats {
         warn(saved)
     }
 
-    func read(to message: UInt64?) {
-        guard let active = snapshot?.active, !active.messages.isEmpty else { return }
+    func read(to message: UInt64?, in conversation: Conversation) {
+        guard let active = current(conversation), !active.messages.isEmpty else { return }
         let place = message == active.messages.last?.id ? nil : message
         guard place != active.reading else { return }
         let saved = vesper_reading(store, place ?? 0)
         snapshot?.active?.reading = place
         warn(saved)
+    }
+
+    /// A view can still report on its conversation after another one opens.
+    private func current(_ conversation: Conversation) -> Conversation? {
+        snapshot?.active.flatMap { $0.peer?.id == conversation.peer?.id ? $0 : nil }
     }
 
     private func warn(_ saved: Bool) {

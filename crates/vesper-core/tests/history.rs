@@ -367,6 +367,8 @@ fn a_reader_returns_to_the_same_older_message() {
     chats.reading(Some(newest));
     assert_eq!(chats.active().unwrap().reading, None);
     chats.reading(Some(place));
+    chats.reading(Some(nearby));
+    assert_eq!(chats.active().unwrap().reading, Some(place));
     chats.close();
     incoming(&mut chats, 2, "unseen");
     chats.open(Some(peer(2)));

@@ -11,20 +11,29 @@ extension Message {
 
 /// Reports the scroll view's own position. SwiftUI's geometry can miss its last move.
 private struct ScrollWatch: UIViewRepresentable {
-    let probe: Probe
+    let made: @MainActor (Probe) -> Void
     let moved: @MainActor (UIScrollView) -> Void
 
-    func makeUIView(context: Context) -> Probe { probe }
+    func makeUIView(context: Context) -> Probe {
+        let probe = Probe()
+        made(probe)
+        return probe
+    }
 
     func updateUIView(_ probe: Probe, context: Context) {
         probe.moved = moved
         probe.report()
     }
 
+    static func dismantleUIView(_ probe: Probe, coordinator: ()) {
+        probe.moved = nil
+        probe.watches = []
+    }
+
     final class Probe: UIView {
         var moved: (@MainActor (UIScrollView) -> Void)?
         private weak var scroll: UIScrollView?
-        private var watches = [NSKeyValueObservation]()
+        fileprivate var watches = [NSKeyValueObservation]()
         private var reporting = false
 
         override func didMoveToWindow() {
@@ -62,7 +71,8 @@ struct ConversationView: View {
 
     @MainActor
     private final class Place {
-        lazy var probe = ScrollWatch.Probe()
+        /// The list owns it, and its callback owns this place.
+        weak var probe: ScrollWatch.Probe?
         /// Where the visible messages sit in the list.
         var rows: [UInt64: CGRect] = [:]
         var following: Bool
@@ -128,7 +138,7 @@ struct ConversationView: View {
             }
         }
         if place.following {
-            chats.read(to: nil)
+            chats.read(to: nil, in: conversation)
             // Never argue with SwiftUI over the same layout for long.
             if !dragging, !new.atNewest, place.corrections < 3 {
                 place.corrections += 1
@@ -139,7 +149,7 @@ struct ConversationView: View {
         } else if dragging || !resized, new.visible != old.visible {
             let distance = { (row: CGRect) in abs(row.maxY - new.visible.maxY) }
             if let line = place.rows.min(by: { distance($0.value) < distance($1.value) })?.key {
-                chats.read(to: line)
+                chats.read(to: line, in: conversation)
             }
         }
     }
@@ -162,7 +172,7 @@ struct ConversationView: View {
                                         GeometryReader { row in
                                             Color.clear.onChange(of: row.frame(in: .named("list")), initial: true) {
                                                 place.rows[message.id] = $1
-                                                place.probe.report()
+                                                place.probe?.report()
                                             }
                                         }
                                     }
@@ -172,7 +182,7 @@ struct ConversationView: View {
                         .padding(.top, 16)
                         // SwiftUI can misplace content shorter than the view after a scroll.
                         .frame(minHeight: area.size.height, alignment: .bottom)
-                        .background { ScrollWatch(probe: place.probe) { moved($0, proxy) } }
+                        .background { ScrollWatch(made: { place.probe = $0 }) { moved($0, proxy) } }
                         .coordinateSpace(.named("list"))
                     }
                     .defaultScrollAnchor(.bottom)
@@ -209,7 +219,7 @@ struct ConversationView: View {
             }
             HStack(spacing: 8) {
                 let prompt = conversation.peer.map { "Message \($0.shortName)" } ?? "Say something nearby"
-                TextField(prompt, text: Binding(get: { conversation.draft }, set: chats.edit),
+                TextField(prompt, text: Binding(get: { conversation.draft }, set: { chats.edit($0, in: conversation) }),
                           prompt: Text(prompt).foregroundColor(.coveSecondary), axis: .vertical)
                     .accessibilityIdentifier("composer")
                     .font(.callout)

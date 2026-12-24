@@ -205,6 +205,13 @@ final class CoveTests: XCTestCase {
         recent.tap()
         XCTAssertEqual(composer.value as? String, "Reading back")
         XCTAssertEqual(try lastInView(), line)
+        for _ in 0..<2 {
+            app.buttons["Nearby"].tap()
+            XCTAssertEqual(try lastInView("Tide log"), "Tide log 60")
+            app.buttons["Chats"].tap()
+            recent.tap()
+            XCTAssertEqual(try lastInView(), line)
+        }
         composer.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         XCTAssertEqual(try lastInView(), line)

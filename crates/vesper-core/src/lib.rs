@@ -350,13 +350,14 @@ impl Conversations {
     }
 
     /// Remember the last message in view. None follows the newest message.
+    /// A message from another conversation changes nothing.
     pub fn reading(&mut self, message: Option<u64>) {
         let Some(index) = self.active else { return };
         let chat = &mut self.conversations[index];
-        let place = message.filter(|id| {
-            chat.messages.last().is_some_and(|last| last.id != *id)
-                && chat.messages.iter().any(|row| row.id == *id)
-        });
+        if message.is_some_and(|id| chat.messages.iter().all(|row| row.id != id)) {
+            return;
+        }
+        let place = message.filter(|id| chat.messages.last().is_some_and(|last| last.id != *id));
         if chat.reading != place {
             chat.reading = place;
             self.history.keep(chat);
