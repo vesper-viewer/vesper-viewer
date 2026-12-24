@@ -40,7 +40,7 @@ If Docker was unavailable during teardown, wait for it to recover. In a foregrou
 
 ## Inspect the simulator results
 
-Open `Cove.xcresult`, `Proof.mp4` and every screenshot under `screens/`. The export manifest pairs each filename with its capture name. Check each result summary for failures and skips. Expect at least 14 Proof tests and one test in each integration bundle. The three integration tests run separately after the samples.
+Open `Cove.xcresult`, `Proof.mp4` and every screenshot under `screens/`. The export manifest pairs each filename with its capture name. Check each result summary for failures and skips. Expect at least 17 Proof tests and one test in each integration bundle. The three integration tests run separately after the samples.
 
 - Check the welcome artwork and the notice that sign-in is unavailable. **Log in** must stay disabled with both fields filled.
 - In **username-keyboard**, check that the software keyboard is visible and the username stays above it. Check that the form keeps typed input after a trip to the Home Screen. iOS hides typed passwords in screenshots.
@@ -52,12 +52,27 @@ Open `Cove.xcresult`, `Proof.mp4` and every screenshot under `screens/`. The exp
 - Type an IM draft, switch to Nearby and type a different reply. Check the speaker labels, bubble shapes, keyboard and bottom tabs.
 - Return through the friend row. Check that the IM draft survived and that the reply updates the recent conversation.
 - In **emote-bubbles**, check that `/message`, a mid-sentence `/me` and a bare `/me` stay literal. Check italic *Your hat tips* and *waves hello*. In **emote-preview**, check that the sender prefix stays upright and only the action is italic.
-- Reopen interrupted chats with the connection held offline. In **history-newest**, check the latest message above the composer. Scroll back and compare **history-reading** with **history-reading-reopened**. The same message must sit above the composer with the draft intact and Send disabled. It must stay there when the keyboard opens in **history-reading-keyboard**. In **nearby-reopened**, check that Nearby returns 640 messages back, at Tide log 60, with its draft. In **chats-reopened**, check the Chats list without a conversation open. Move between that DM and Nearby and check that neither loses its place. Send the draft once online. In **history-sent**, **nearby-answered** and **im-answered**, check that the sent message and its answer sit above the composer with the keyboard open and nothing repeats. In **retry-gone**, check that the messages stay put after **Retry** disappears. In **im-reading-undisturbed**, check that an answer arriving while you read back moves nothing. Load an earlier page and check in **earlier** that the messages in view stay put. Scrolling depends on timing, so repeat both scroll tests with `-test-iterations 6` after changing the conversation view.
+- Reopen interrupted chats with the connection held offline. In **history-newest**, check the latest message above the composer. Scroll back and compare **history-reading** with **history-reading-reopened**. The same message must sit above the composer with the draft intact and Send disabled. It must stay there when the keyboard opens in **history-reading-keyboard**. In **nearby-reopened**, check that Nearby returns 640 messages back, at Tide log 60, with its draft. In **chats-reopened**, check the Chats list without a conversation open. Move between that DM and Nearby and check that neither loses its place. Send the draft once online. In **history-sent**, **nearby-answered** and **im-answered**, check that the sent message and its answer sit above the composer with the keyboard open and nothing repeats. In **retry-gone**, check that the messages stay put after **Retry** disappears. In **im-reading-undisturbed**, check that an answer arriving while you read back moves nothing. Load an earlier page and check in **earlier** that the messages in view stay put. Scrolling depends on timing, so [repeat both scroll tests](#repeat-the-scroll-tests) after changing the conversation view.
 - Check empty and unavailable states. Confirm that repeating a message produces two bubbles. Start an IM from the roster and check multiline input and wrapping.
 
 The Proof configuration enables simulator samples. Most samples stay in memory. The two scroll tests set `COVE_SAMPLE_HISTORY` to a new ID, which saves their chats in the simulator’s real history folder so a relaunch restores them. Removing the device removes them. The sample login accepts one made-up password and never contacts a server. Each test uses its own Keychain item. Never type a real password during these checks.
 
 Open all eight Debug and Release launch screenshots. Each build must show the unavailable welcome screen with `SIGN_IN_SAMPLE=ignored`, `COVE_SAMPLE=populated`, `COVE_LOCAL=1` and `COVE_LOCAL=https`. The walkthrough verifies version `0.1.0` and build `1` in all three app bundles before deleting them. These tests never use Second Life.
+
+## Repeat the scroll tests
+
+`full` runs each scroll test once and removes its build. In a separate foreground session, create, start and later delete your own simulator. Set `device` to its ID and `out` to a new private directory, then run both tests six times.
+
+```sh
+xcodebuild -project iphone/Vesper.xcodeproj -scheme Vesper -configuration Proof \
+  -destination "platform=iOS Simulator,id=$device" -derivedDataPath "$out/DerivedData" \
+  -jobs 2 -parallel-testing-enabled NO -test-iterations 6 \
+  -only-testing:VesperUITests/CoveTests/testInterruptedChatsReopenOffline \
+  -only-testing:VesperUITests/CoveTests/testNewestStaysInView \
+  -resultBundlePath "$out/Scroll.xcresult" test
+```
+
+All twelve runs must pass. Remove the build when you finish.
 
 ## Check the login identifier offline
 

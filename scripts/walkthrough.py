@@ -211,7 +211,7 @@ def proof(run, device, derived):
         export(run, "Cove", "screens")
     if stopped or recorder.returncode not in (0, 130, -signal.SIGINT) or not video.stat().st_size:
         raise RuntimeError("Proof recording failed")
-    check_tests(bundle, run.output, minimum=14)
+    check_tests(bundle, run.output, minimum=17)
 
 
 def launches(run, device, derived):
