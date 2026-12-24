@@ -60,6 +60,12 @@ unsafe extern "C" fn vesper_picture(store: &mut Store, id: *const c_char, ticket
     else {
         return MISSING;
     };
+    if avatar.is_nil() || session.avatar.is_none_or(|owner| owner == avatar) {
+        return MISSING;
+    }
+    if session.inbox_pending {
+        return LOADING;
+    }
     let pictures = &mut session.pictures.0;
     if let Some(fetch) = pictures.get(&ticket) {
         if fetch.avatar != avatar {
@@ -78,7 +84,13 @@ unsafe extern "C" fn vesper_picture(store: &mut Store, id: *const c_char, ticket
     if pictures.len() >= 4 {
         return LOADING;
     }
-    match session.client.request_friend_picture(avatar) {
+    let result = match session.client.request_friend_picture(avatar) {
+        Err(PictureError::NotFriend) if store.chats.has_direct_messages(&avatar.to_string()) => {
+            session.client.request_im_picture(avatar)
+        }
+        result => result,
+    };
+    match result {
         Ok(request) => {
             pictures.insert(
                 ticket,

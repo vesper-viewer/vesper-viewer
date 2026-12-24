@@ -103,12 +103,12 @@ final class CoveTests: XCTestCase {
         friend.tap()
         let composer = app.descendants(matching: .any)["composer"]
         composer.tap()
-        for text in ["/meeting", "try /me later", "/me", "/me waves hello"] {
+        for text in ["/message", "try /me later", "/me", "/me's hat tips", "/me waves hello"] {
             composer.typeText(text)
             app.buttons["Send"].tap()
         }
         capture("emote-bubbles")
-        for text in ["/meeting", "try /me later", "/me", "waves hello"] {
+        for text in ["/message", "try /me later", "/me", "Your hat tips", "waves hello"] {
             XCTAssertTrue(app.staticTexts["You, " + text].exists)
         }
         app.buttons["Back to chats"].tap()

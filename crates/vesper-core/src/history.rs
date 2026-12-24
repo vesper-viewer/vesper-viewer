@@ -106,7 +106,10 @@ fn message(row: &Row<'_>) -> Result<Message> {
 
 const PREVIEW: &str =
     "SELECT m.id, m.sender, m.name, m.source, m.body, m.stamp, t.peer, t.name, t.unread,
-            EXISTS(SELECT 1 FROM messages WHERE peer=t.peer AND id<t.last)
+            EXISTS(SELECT 1 FROM messages WHERE peer=t.peer AND id<t.last),
+            EXISTS(SELECT 1 FROM messages WHERE peer=t.peer AND
+                   ((source='avatar' AND sender=t.peer) OR
+                    source IN ('pending','acknowledged','unconfirmed','failed')))
      FROM threads t LEFT JOIN messages m ON m.id=t.last AND m.peer=t.peer";
 
 fn preview(row: &Row<'_>) -> Result<Conversation> {
@@ -122,6 +125,7 @@ fn preview(row: &Row<'_>) -> Result<Conversation> {
         messages: vec![message(row)?],
         unread: row.get(8)?,
         earlier: row.get(9)?,
+        direct: row.get(10)?,
         ..Conversation::default()
     })
 }
@@ -283,6 +287,7 @@ impl Conversations {
         for chat in &mut self.conversations {
             if chat.peer.is_some() {
                 chat.messages.clear();
+                chat.direct = false;
                 chat.unread = 0;
                 chat.earlier = false;
             }

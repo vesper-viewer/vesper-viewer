@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
+import CoreGraphics
 import Foundation
 import Observation
 import OSLog
@@ -47,10 +48,19 @@ struct Message: Decodable, Identifiable {
         }
     }
 
+    private var possessive: Bool {
+        text.hasPrefix("/me's ") || text.hasPrefix("/me’s ")
+    }
+
     var action: String? {
-        guard text.hasPrefix("/me ") else { return nil }
-        let rest = text.dropFirst(4).drop(while: { $0.isWhitespace })
-        return rest.isEmpty ? nil : String(rest)
+        guard text.hasPrefix("/me ") || possessive else { return nil }
+        let rest = text.dropFirst(possessive ? 6 : 4).drop(while: { $0.isWhitespace })
+        guard !rest.isEmpty else { return nil }
+        if possessive {
+            let owner = sender.map { "\($0.name)’s" } ?? "Your"
+            return "\(owner) \(rest)"
+        }
+        return String(rest)
     }
 
     var previewPrefix: String {
@@ -59,7 +69,7 @@ struct Message: Decodable, Identifiable {
         case .unconfirmed: "Unconfirmed · "
         case .system: "System · "
         case .object: "Object · "
-        default: sender == nil ? "You · " : ""
+        default: sender == nil && !(possessive && action != nil) ? "You · " : ""
         }
     }
 }
@@ -174,6 +184,7 @@ final class Chats {
         guard !credentials.username.utf8.contains(0), !credentials.password.utf8.contains(0) else {
             throw LoginFailure("Enter a username or first and last name, and a password.")
         }
+        pictures = Pictures()
         let attempt = try service.begin(store, credentials)
         self.attempt = attempt
         remember = attempt.remember
@@ -264,15 +275,38 @@ final class Chats {
 
     @ObservationIgnored private var nextTicket: UInt64 = 0
 
-    func picture(for id: String) async -> Data? {
+    private final class Pictures {
+        let cache = NSCache<NSString, CGImage>()
+        var loading = Set<String>()
+
+        init() { cache.countLimit = 64 }
+    }
+
+    @ObservationIgnored private var pictures = Pictures()
+
+    func picture(for id: String) async -> CGImage? {
+        let session = pictures
+        while session.loading.contains(id) {
+            do { try await Task.sleep(for: .milliseconds(150)) }
+            catch { return nil }
+        }
+        guard !Task.isCancelled, session === pictures else { return nil }
+        if let image = session.cache.object(forKey: id as NSString) { return image }
+        session.loading.insert(id)
+        defer { session.loading.remove(id) }
+
         nextTicket += 1
         let ticket = nextTicket
         defer { vesper_forget_picture(store, ticket) }
-        while !Task.isCancelled {
+        while !Task.isCancelled, session === pictures {
             let result = vesper_picture(store, id, ticket)
             if !result.pending {
                 guard let bytes = result.bytes, (1...2_097_152).contains(result.length) else { return nil }
-                return Data(bytes: bytes, count: result.length)
+                let data = Data(bytes: bytes, count: result.length)
+                guard let image = await ThumbnailDecoder.shared.decode(data),
+                      !Task.isCancelled, session === pictures else { return nil }
+                session.cache.setObject(image, forKey: id as NSString)
+                return image
             }
             try? await Task.sleep(for: .milliseconds(150))
         }

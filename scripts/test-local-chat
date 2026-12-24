@@ -102,7 +102,7 @@ def iphone(device, directory, binary, password, ada, region):
                 if match:
                     place, avatar, text = match.groups()
                     received.append((place, avatar, text))
-                    answer = "/me waves back" if place == "nearby" else f"/im {avatar} /me nods"
+                    answer = "/me waves back" if place == "nearby" else f"/im {avatar} /me's hat tips"
                     print(answer, file=peer.stdin, flush=True)
                     if place == "IM":
                         print("/quit", file=peer.stdin, flush=True)

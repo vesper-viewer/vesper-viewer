@@ -161,6 +161,8 @@ final class VerificationTests: XCTestCase {
         capture("remembered")
         let restored = app.buttons["recent-" + recipient]
         XCTAssertTrue(restored.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["friend-" + recipient].exists)
+        try await checkPicture(app.buttons[otherID], orange: false)
         try await checkPicture(restored, orange: true, recent: true)
         capture("picture-recent")
         restored.tap()

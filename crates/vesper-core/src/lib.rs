@@ -68,6 +68,8 @@ pub struct Conversation {
     pub error: Option<String>,
     #[serde(skip)]
     unread: usize,
+    #[serde(skip)]
+    direct: bool,
 }
 
 #[derive(Serialize)]
@@ -181,6 +183,13 @@ impl Conversations {
             conversation.unread += 1;
             self.unread += 1;
         }
+        if let Some(peer) = &conversation.peer {
+            conversation.direct |= match source {
+                Source::Avatar => sender.as_ref().is_some_and(|person| person.id == peer.id),
+                Source::Pending => true,
+                _ => false,
+            };
+        }
         self.last_id += 1;
         conversation.messages.push(Message {
             id: self.last_id,
@@ -287,6 +296,13 @@ impl Conversations {
                 .iter_mut()
                 .for_each(Message::refresh_retry);
         }
+    }
+
+    /// Drafts, typing, system notices and objects alone do not establish an avatar DM.
+    pub fn has_direct_messages(&self, id: &str) -> bool {
+        self.conversations
+            .iter()
+            .any(|chat| chat.direct && chat.peer.as_ref().is_some_and(|peer| peer.id == id))
     }
 
     pub fn nearby_avatar(&self, message: u64) -> Option<&Person> {
