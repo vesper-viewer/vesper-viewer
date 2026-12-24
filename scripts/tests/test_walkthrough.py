@@ -23,6 +23,12 @@ class Walkthrough(unittest.TestCase):
         self.out = self.work / "private evidence"
         self.bin = self.work / "bin"
         self.bin.mkdir()
+        self.context = self.work / "engine/tools/opensim"
+        self.context.mkdir(parents=True)
+        for name in ("Estate.ini", "Region.ini", "offline.py"):
+            fixture = self.context / name
+            fixture.write_text(name)
+            fixture.chmod(0o600)
         scripts = self.work / "scripts"
         scripts.mkdir()
         for file in ("walkthrough", "walkthrough.py", "verification.py", "test-local-chat",
@@ -84,6 +90,8 @@ def walkthrough(device, directory, password, run_ui, *rest):
     def test_full(self):
         self.assertEqual(self.drive(), 0, self.log)
         self.assertEqual(self.status["status"], "passed")
+        for fixture in self.context.iterdir():
+            self.assertEqual(fixture.stat().st_mode & 0o777, 0o600)
         self.assertEqual(len([r for r in self.resources if r["type"] == "compose-project"]), 2)
         self.assertEqual(len(list(self.out.glob("*.xcresult"))), 4)
         self.assertEqual(len(list(self.out.glob("*/photo.png"))), 4)

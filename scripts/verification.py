@@ -155,7 +155,7 @@ class Run:
         return code
 
 
-def compose_args(engine, project, friends, pictures, simulator):
+def compose_args(context, project, friends, pictures, simulator):
     files = ["compose.yaml"]
     if friends:
         files.append("compose.friends.yaml")
@@ -165,5 +165,5 @@ def compose_args(engine, project, friends, pictures, simulator):
         files.append("compose.mac.yaml")
     args = ["docker", "compose", "-p", project]
     for name in files:
-        args.extend(["-f", engine / "tools/opensim" / name])
+        args.extend(["-f", context / name])
     return args

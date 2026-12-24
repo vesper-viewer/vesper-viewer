@@ -137,12 +137,13 @@ def main():
     modes.add_argument("--friends", action="store_true")
     modes.add_argument("--mfa", metavar=("DEVICE", "OUTPUT"), nargs=2)
     modes.add_argument("--iphone", metavar=("DEVICE", "OUTPUT"), nargs=2)
-    parser.add_argument("--managed-region", nargs=2, metavar=("ENGINE", "PROJECT"))
+    parser.add_argument("--managed-region", nargs=3, metavar=("ENGINE", "CONTEXT", "PROJECT"))
     args = parser.parse_args()
     if args.managed_region:
         tempfile.tempdir = str(Path(os.environ["VESPER_DERIVED_DATA"]).parent)
-        engine = Path(args.managed_region[0])
-        project = args.managed_region[1]
+        source, context, project = args.managed_region
+        engine = Path(source)
+        context = Path(context)
     else:
         toolchain = Path(output("rustup", "which", "cargo")).parent
         os.environ["PATH"] = str(toolchain) + os.pathsep + os.environ["PATH"]
@@ -150,8 +151,9 @@ def main():
                                      "--locked", "--all-features"))["packages"]
         engine = next(Path(p["manifest_path"]).parents[2] for p in packages
                       if p["name"] == "vesper-engine")
+        context = engine / "tools/opensim"
         project = "cove-" + secrets.token_hex(6)
-    compose = compose_args(engine, project, args.friends or args.iphone, args.mfa, args.iphone or args.mfa)
+    compose = compose_args(context, project, args.friends or args.iphone, args.mfa, args.iphone or args.mfa)
     if args.iphone:
         binary = executable("build", "--manifest-path", engine / "Cargo.toml",
                             "--bin", "vesper", "--target-dir", os.getenv("VESPER_PEER_TARGET", "target/peer"))

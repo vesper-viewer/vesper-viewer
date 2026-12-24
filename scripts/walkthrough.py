@@ -229,9 +229,9 @@ def launches(run, device, derived):
                 raise RuntimeError(f"Empty screenshot {image}")
 
 
-def integration(run, device, engine, mode, bundles):
+def integration(run, device, engine, context, mode, bundles):
     project = "cove-" + secrets.token_hex(12)
-    compose = compose_args(engine, project, mode == "--iphone", mode == "--mfa", True)
+    compose = compose_args(context, project, mode == "--iphone", mode == "--mfa", True)
 
     def down():
         run.command(*compose, "down", "--volumes", "--rmi", "local", cleanup=True)
@@ -249,7 +249,7 @@ def integration(run, device, engine, mode, bundles):
     run.actions.append(down)
     try:
         run.command("scripts/test-local-chat", mode, device, run.directory,
-                    "--managed-region", engine, project)
+                    "--managed-region", engine, context, project)
     finally:
         for name, folder in bundles.items():
             export(run, name, folder)
@@ -289,6 +289,10 @@ def walkthrough(run):
         packages = json.loads(run.output("cargo", "metadata", "--locked", "--all-features",
                                          "--format-version=1"))["packages"]
         engine = next(Path(p["manifest_path"]).parents[2] for p in packages if p["name"] == "vesper-engine")
+        context = shutil.copytree(engine / "tools/opensim", scratch / "opensim")
+        # Docker COPY preserves file modes but the region runs as a non-root user.
+        for fixture in ("Estate.ini", "Region.ini", "offline.py"):
+            (context / fixture).chmod(0o644)
         derived = scratch / "DerivedData"
         os.environ.update(VESPER_DERIVED_DATA=str(derived), VESPER_PEER_TARGET=str(scratch / "peer"))
         device = simulator(run)
@@ -297,9 +301,9 @@ def walkthrough(run):
         run.phase("local-chat")
         build(run, derived, "Proof", "build-for-testing", device=device)
         run.register(*(Resource("port", f"127.0.0.1:{port}/{proto}") for port, proto in PORTS))
-        integration(run, device, engine, "--iphone", {"LocalChat": "local"})
+        integration(run, device, engine, context, "--iphone", {"LocalChat": "local"})
         run.phase("verification-code")
-        integration(run, device, engine, "--mfa", {"Certificate": "Certificate", "Challenge": "Challenge"})
+        integration(run, device, engine, context, "--mfa", {"Certificate": "Certificate", "Challenge": "Challenge"})
 
 
 def main():

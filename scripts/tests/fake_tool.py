@@ -53,7 +53,7 @@ elif tool == "cargo":
     assert os.environ["CARGO_BUILD_JOBS"] == "2"
     if args[0] == "metadata":
         print(json.dumps({"packages": [{"name": "vesper-engine",
-                                        "manifest_path": "/engine/crates/engine/Cargo.toml"}]}))
+                                        "manifest_path": str(work / "engine/crates/engine/Cargo.toml")}]}))
     elif "--bin" in args:
         print(json.dumps({"executable": str(work / "bin/peer")}))
     elif args[0] == "test":
@@ -146,6 +146,10 @@ elif tool == "docker" and "-p" in args:
     registered("compose-project", name)
     if "up" in args:
         registered("port", "127.0.0.1:9000/udp")
+        context = Path(option("-f")).parent
+        for fixture in ("Estate.ini", "Region.ini", "offline.py"):
+            assert (context / fixture).read_text() == fixture
+            assert (context / fixture).stat().st_mode & 0o004, fixture
         assert not project.exists()
         project.write_text(name)
     elif "down" in args:

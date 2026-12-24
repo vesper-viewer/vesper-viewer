@@ -18,7 +18,7 @@ After the ordinary check removes its region, run `scripts/test-local-chat --frie
 
 ## One iPhone simulator and one terminal client
 
-Run [the full walkthrough](iphone.md#run-one-mode). During local chat the Mac Compose override publishes TCP and UDP only at 127.0.0.1 on port 9000. Check `LocalChat.xcresult` and open each capture under `local/`.
+Run [the full walkthrough](iphone.md#run-one-mode). The walkthrough copies the locked region files into its private build directory so the container user can read them even with a restrictive host umask. It leaves the Cargo cache permissions intact. During local chat the Mac Compose override publishes TCP and UDP only at 127.0.0.1 on port 9000. Check `LocalChat.xcresult` and open each capture under `local/`.
 
 The script runs the pinned engine’s terminal client as Ben. Ben sends two identical IMs before Ada signs in. The UI test launches Proof with `COVE_LOCAL=1`, logs in as Ada and sends one Nearby message and one IM. Ben must see exactly those two messages from the same avatar and reply to each. Verify the test ran without skips and open each capture.
 
