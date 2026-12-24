@@ -4,7 +4,7 @@ Use a disposable Viewer checkout on an Apple silicon Mac. Follow [Development](.
 
 ## Prepare the Mac
 
-Use Xcode with an iOS simulator runtime, Python 3, OpenSSL and a running Docker engine with Compose. Leave TCP and UDP port 9000 and TCP port 9443 free on loopback. Leave other simulators alone. The certificate test requires the walkthrough's simulator to be the only one booted.
+Use Xcode with an iOS simulator runtime, Python 3, OpenSSL and a running Docker engine with Compose. The default device type is iPhone 17e. If the runtime differs, set `VESPER_DEVICE_TYPE` to a compatible iPhone type identifier from `xcrun simctl list devicetypes`. Leave TCP and UDP port 9000 and TCP port 9443 free on loopback. Leave other simulators alone. The certificate test requires the walkthrough's simulator to be the only one booted.
 
 Use rustup's Cargo first on `PATH`. A prepared Rust home needs the toolchain from `rust-toolchain.toml`, including the host, `aarch64-apple-ios-sim` and `aarch64-apple-ios` targets. The walkthrough installs nothing. To use an existing toolchain without changing the default, set `prepared` to that Rust home and `job` to a new private directory on the same APFS volume. Make this copy once per job.
 
@@ -36,9 +36,11 @@ The default private output is a new directory under `target/verification/`. Set 
 
 Inspect `status.json`, `walkthrough.log` and `cleanup.json` even if the command fails or you interrupt it. Keep partial results private. A passed run needs exit code zero and confirmed cleanup. If cleanup fails, inspect the listed identifiers and remove only resources that still belong to that run. A host can supply `MAC_VERIFY_CLEANUP_FILE` for a second copy of the resource record.
 
+If Docker was unavailable during teardown, wait for it to recover. In a foreground session, check the project label against the exact `compose-project` identifier in `cleanup.json`. From a directory without Compose files, set `project` to that identifier and run `docker compose -p "$project" down --volumes --rmi local`. Check containers (including stopped ones), networks, volumes and images for the label `com.docker.compose.project=$project`. A failed build can leave a labeled image even without a container. Confirm ownership before removing any leftovers. Keep the failed record for diagnosis.
+
 ## Inspect the simulator results
 
-Open `Cove.xcresult`, `Proof.mp4` and every screenshot under `screens/`. The export manifest pairs each filename with its capture name. Check each result summary for failures and skips. The three integration tests run separately after the samples.
+Open `Cove.xcresult`, `Proof.mp4` and every screenshot under `screens/`. The export manifest pairs each filename with its capture name. Check each result summary for failures and skips. Expect at least 14 Proof tests and one test in each integration bundle. The three integration tests run separately after the samples.
 
 - Check the welcome artwork and the notice that sign-in is unavailable. **Log in** must stay disabled with both fields filled.
 - In **username-keyboard**, check that the software keyboard is visible and the username stays above it. Check that the form keeps typed input after a trip to the Home Screen. iOS hides typed passwords in screenshots.
@@ -54,7 +56,7 @@ Open `Cove.xcresult`, `Proof.mp4` and every screenshot under `screens/`. The exp
 
 The Proof configuration enables simulator samples. Replies stay in memory. The sample login accepts one made-up password and never contacts a server. Each test uses its own Keychain item. Never type a real password during these checks.
 
-Open all eight Debug and Release launch screenshots. Each build must show the unavailable welcome screen with `SIGN_IN_SAMPLE=ignored`, `COVE_SAMPLE=populated`, `COVE_LOCAL=1` and `COVE_LOCAL=https`. Check version `0.1.0` and build `1` in all three app bundles. These tests never use Second Life.
+Open all eight Debug and Release launch screenshots. Each build must show the unavailable welcome screen with `SIGN_IN_SAMPLE=ignored`, `COVE_SAMPLE=populated`, `COVE_LOCAL=1` and `COVE_LOCAL=https`. The walkthrough verifies version `0.1.0` and build `1` in all three app bundles before deleting them. These tests never use Second Life.
 
 ## Check the login identifier offline
 
@@ -64,6 +66,6 @@ The `offline` mode runs the Rust workspace tests and `scripts/test-login-identit
 
 The `device` mode builds Debug and Release for generic iOS without signing, installing or connecting a phone. Only the device Debug build includes Second Life login.
 
-Check both bundles for iOS arm64, version `0.1.0`, build `1` and no signature. Release must have no login or sample symbols. The Debug check requires calls to iOS login, verification, inbox retrieval, history paging and clearing, polling, sending, retry and logout. It checks calls to the vendor identifier API, hash helper and engine, the login address and the Keychain service and rejects sample and local login entry points. Check that the same script rejects the disabled welcome screen in Debug from `b18d7f2`.
+The walkthrough checks both bundles for iOS arm64, version `0.1.0`, build `1` and no signature. Release must have no login or sample symbols. The Debug check requires calls to iOS login, verification, inbox retrieval, history paging and clearing, polling, sending, retry and logout. It checks calls to the vendor identifier API, hash helper and engine, the login address and the Keychain service and rejects sample and local login entry points. The walkthrough also requires the script to reject the disabled welcome screen in Debug from `b18d7f2`. Review the commands and exit codes in `walkthrough.log` for both builds and the expected rejection. Cleanup removes the bundles.
 
 The simulator exercises the shared session with synthetic accounts. Inspecting device code cannot confirm service acceptance, actual delivery or performance on a phone.

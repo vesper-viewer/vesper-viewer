@@ -10,6 +10,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 SCRIPTS = Path(__file__).resolve().parents[1]
@@ -69,7 +70,10 @@ def walkthrough(device, directory, password, run_ui, *rest):
         self.calls = (self.work / "calls").read_text()
         self.status = json.loads((self.out / "status.json").read_text())
         record = json.loads((self.out / "cleanup.json").read_text())
-        self.assertEqual(record, json.loads((self.work / "host.json").read_text()))
+        if scenario in ("host-loss", "final-loss"):
+            self.assertEqual("pending", json.loads((self.work / "pending.json").read_text())["cleanup"])
+        else:
+            self.assertEqual(record, json.loads((self.work / "host.json").read_text()))
         self.assertEqual(record["cleanup"], cleanup, self.log)
         self.assertEqual(self.status["cleanup"], cleanup)
         self.assertEqual(self.status["exit_code"], process.returncode)
@@ -88,7 +92,8 @@ def walkthrough(device, directory, password, run_ui, *rest):
         return process.returncode
 
     def test_full(self):
-        self.assertEqual(self.drive(), 0, self.log)
+        with patch.dict(os.environ, VESPER_DEVICE_TYPE="com.apple.CoreSimulator.SimDeviceType.iPhone-16"):
+            self.assertEqual(self.drive("alternate"), 0, self.log)
         self.assertEqual(self.status["status"], "passed")
         for fixture in self.context.iterdir():
             self.assertEqual(fixture.stat().st_mode & 0o777, 0o600)
@@ -101,6 +106,11 @@ def walkthrough(device, directory, password, run_ui, *rest):
                 self.assertIn(value, (self.out / f"{configuration}-{name}.png").read_text())
         self.assertFalse((self.work / ".cargo").exists())
 
+    def test_reduced_proof(self):
+        self.assertNotEqual(self.drive("reduced"), 0)
+        self.assertNotIn("simctl install", self.calls)
+        self.assertIn("Cove.xcresult has missing, failed or skipped tests", self.log)
+
     def test_interrupt_during_proof(self):
         self.drive("proof", interrupt=signal.SIGINT)
         self.assertNotIn("simctl install", self.calls)
@@ -111,6 +121,15 @@ def walkthrough(device, directory, password, run_ui, *rest):
         self.drive("create", interrupt=signal.SIGHUP)
         self.assertIn("simctl delete owned", self.calls)
         self.assertNotIn("bootstatus", self.calls)
+
+    def test_final_record_failure(self):
+        self.assertNotEqual(self.drive("final-loss", mode="offline", cleanup="failed"), 0)
+        self.assertEqual(self.status["status"], "failed")
+
+    def test_host_loss_during_creation(self):
+        self.drive("host-loss", interrupt=signal.SIGHUP, cleanup="failed")
+        self.assertFalse((self.work / "simulator").exists())
+        self.assertIn("simctl delete owned", self.calls)
 
     def test_terminate_during_local_chat(self):
         self.drive("local", interrupt=signal.SIGTERM)

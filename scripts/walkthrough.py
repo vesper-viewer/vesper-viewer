@@ -53,17 +53,20 @@ def simulator(run):
             raise RuntimeError("Cannot establish simulator ownership")
         for entry in matches:
             udid = entry["udid"]
-            if not device:
-                run.register(Resource("simulator", udid))
-            if entry["state"] != "Shutdown":
-                run.command(*SIMCTL, "shutdown", udid, cleanup=True, check=False)
-            run.command(*SIMCTL, "delete", udid, cleanup=True)
+            try:
+                if not device:
+                    run.register(Resource("simulator", udid))
+            finally:
+                if entry["state"] != "Shutdown":
+                    run.command(*SIMCTL, "shutdown", udid, cleanup=True, check=False)
+                run.command(*SIMCTL, "delete", udid, cleanup=True)
         if any(d["name"] == name or d["udid"] == device for d in devices(run, cleanup=True)):
             raise RuntimeError("Simulator still exists")
 
     run.register(Resource("simulator-name", name))
     run.actions.append(remove)
-    device = run.output(*SIMCTL, "create", name, "com.apple.CoreSimulator.SimDeviceType.iPhone-17e")
+    device_type = os.getenv("VESPER_DEVICE_TYPE", "com.apple.CoreSimulator.SimDeviceType.iPhone-17e")
+    device = run.output(*SIMCTL, "create", name, device_type)
     run.register(Resource("simulator", device))
     if not device or not any(d["name"] == name and d["udid"] == device for d in devices(run)):
         raise RuntimeError("Simulator creation did not return the dedicated device")
@@ -208,7 +211,7 @@ def proof(run, device, derived):
         export(run, "Cove", "screens")
     if stopped or recorder.returncode not in (0, 130, -signal.SIGINT) or not video.stat().st_size:
         raise RuntimeError("Proof recording failed")
-    check_tests(bundle, run.output)
+    check_tests(bundle, run.output, minimum=14)
 
 
 def launches(run, device, derived):

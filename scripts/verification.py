@@ -25,12 +25,12 @@ def write_json(path, value):
         temporary.unlink(missing_ok=True)
 
 
-def check_tests(bundle, output):
+def check_tests(bundle, output, minimum=1):
     summary = json.loads(output("xcrun", "xcresulttool", "get", "test-results", "summary",
                                 "--path", bundle))
     write_json(bundle.with_suffix(".json"), summary)
     if (summary["result"] != "Passed" or summary["failedTests"] or summary["skippedTests"]
-            or not summary["passedTests"] or summary["passedTests"] != summary["totalTestCount"]):
+            or summary["passedTests"] < minimum or summary["passedTests"] != summary["totalTestCount"]):
         raise RuntimeError(f"{bundle.name} has missing, failed or skipped tests")
 
 
@@ -81,10 +81,13 @@ class Run:
         print(f"[{name}]")
         write_json(self.directory / "status.json", self.status)
 
+    def cleanup_record(self):
+        return dict(version=1, cleanup=self.status["cleanup"],
+                    resources=[asdict(item) for item in self.resources])
+
     def register(self, *resources):
         self.resources.extend(resources)
-        record = dict(version=1, cleanup=self.status["cleanup"],
-                      resources=[asdict(item) for item in self.resources])
+        record = self.cleanup_record()
         for path in self.records:
             write_json(path, record)
 
@@ -144,6 +147,8 @@ class Run:
             except OSError:
                 traceback.print_exc()
                 self.status["cleanup"] = "failed"
+                with suppress(OSError):
+                    write_json(self.directory / "cleanup.json", self.cleanup_record())
                 clean = False
             code = code or int(not clean)
             state = "failed" if code else "passed"

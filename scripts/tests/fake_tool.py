@@ -28,9 +28,17 @@ def option(key):
 
 
 def registered(kind, identifier):
-    record = json.loads((work / "host.json").read_text())
+    path = work / "host.json"
+    if scenario == "host-loss" and path.is_dir():
+        path = out / "cleanup.json"
+    record = json.loads(path.read_text())
     assert record["cleanup"] == "pending"
     assert {"type": kind, "id": str(identifier)} in record["resources"]
+
+
+def lose_host():
+    (work / "host.json").rename(work / "pending.json")
+    (work / "host.json").mkdir()
 
 
 def pause():
@@ -58,6 +66,8 @@ elif tool == "cargo":
         print(json.dumps({"executable": str(work / "bin/peer")}))
     elif args[0] == "test":
         assert "--test-threads=1" in args
+        if scenario == "final-loss":
+            lose_host()
 elif tool == "xcrun" and args[0] == "simctl":
     if args[1] == "list":
         devices = [{"name": "Other", "udid": "unrelated", "state": "Shutdown"}]
@@ -66,8 +76,12 @@ elif tool == "xcrun" and args[0] == "simctl":
         print(json.dumps({"devices": {"iOS": devices}}))
     elif args[1] == "create":
         registered("simulator-name", args[2])
+        if scenario == "alternate":
+            assert args[3] == "com.apple.CoreSimulator.SimDeviceType.iPhone-16"
         simulator.write_text(args[2])
-        if scenario == "create":
+        if scenario == "host-loss":
+            lose_host()
+        if scenario in ("create", "host-loss"):
             pause()
         print("owned")
     else:
@@ -95,8 +109,9 @@ elif tool == "xcrun" and args[0] == "simctl":
 elif tool == "xcrun" and args[0] == "xcresulttool":
     if args[1] == "get":
         skipped = scenario == "skip-" + Path(option("--path")).stem
-        print(json.dumps(dict(result="Passed", passedTests=1, skippedTests=int(skipped),
-                              failedTests=0, totalTestCount=1 + int(skipped))))
+        passed = 14 if Path(option("--path")).stem == "Cove" and scenario != "reduced" else 1
+        print(json.dumps(dict(result="Passed", passedTests=passed, skippedTests=int(skipped),
+                              failedTests=0, totalTestCount=passed + int(skipped))))
     else:
         assert not (work / "helper").exists()
         folder = Path(option("--output-path"))
