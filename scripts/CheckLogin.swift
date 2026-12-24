@@ -10,10 +10,24 @@ struct Credentials {
 
 @MainActor
 final class Keychain {
+    struct Locked: Error {}
     var saved: Credentials? = Credentials(username: "Test", password: " synthetic ")
-    func load() throws -> Credentials? { saved }
-    func save(_ credentials: Credentials) throws { saved = credentials }
+    var signedOut = false
+    var locked = false
+    func load() throws -> (login: Credentials, signedOut: Bool)? { saved.map { ($0, signedOut) } }
+    func save(_ credentials: Credentials) throws { (saved, signedOut) = (credentials, false) }
+    func signOut() throws -> String? {
+        if locked { throw Locked() }
+        signedOut = true
+        return saved?.username
+    }
     func remove() throws { saved = nil }
+}
+
+private extension SignIn {
+    var isBusy: Bool {
+        if case .signingOut = phase { true } else { isConnecting }
+    }
 }
 
 @main @MainActor
@@ -47,16 +61,51 @@ struct CheckLogin {
         returning.start()
         await finish(returning)
         guard case .failed = returning.phase else { fatalError("Expected failed reconnect") }
-        precondition(returning.canSignOut && keychain.saved != nil)
+        precondition(returning.canForget && keychain.saved != nil)
+        fixture.vendor = UUID()
+        returning.submit()
+        await finish(returning)
         returning.signOut()
-        while case .signingOut = returning.phase { await Task.yield() }
-        precondition(keychain.saved == nil && fixture.logouts == 1)
-        precondition(!returning.canSignOut && returning.credentials.username.isEmpty)
-        print("Unavailable, changed identifier, saved login, both requests and sign-out passed.")
+        await finish(returning)
+        precondition(keychain.saved?.password == " synthetic " && fixture.logouts == 1)
+        precondition(returning.credentials.username == "Test" && returning.credentials.password.isEmpty)
+
+        let offline = SignIn(keychain: keychain, login: fixture.login)
+        offline.start()
+        await finish(offline)
+        guard case .ready = offline.phase else { fatalError("Expected to stay offline") }
+        precondition(fixture.requests == 3 && offline.canSubmit && offline.usesSavedPassword)
+        offline.credentials.username = "Other"
+        precondition(!offline.canSubmit)
+        offline.credentials.username = "Test"
+        fixture.vendor = UUID()
+        offline.submit()
+        await finish(offline)
+        guard case .signedIn = offline.phase else { fatalError("Expected one-tap login") }
+        precondition(fixture.requests == 4 && !keychain.signedOut)
+        keychain.locked = true
+        offline.signOut()
+        await finish(offline)
+        guard case .failed(let warning) = offline.phase else { fatalError("Expected a warning") }
+        precondition(warning.contains("may log in") && fixture.logouts == 2)
+
+        keychain.locked = false
+        fixture.vendor = UUID()
+        offline.submit()
+        await finish(offline)
+        offline.connectionLost()
+        fixture.vendor = nil
+        offline.start()
+        await finish(offline)
+        offline.forget()
+        await finish(offline)
+        precondition(keychain.saved == nil && fixture.logouts == 3)
+        precondition(!offline.canForget && offline.credentials.username.isEmpty)
+        print("Identifier changes, requests, sign-out, one-tap login and forgetting passed.")
     }
 
     static func finish(_ signIn: SignIn) async {
-        while signIn.isConnecting { await Task.yield() }
+        while signIn.isBusy { await Task.yield() }
     }
 
     @MainActor

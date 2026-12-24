@@ -172,16 +172,23 @@ class Challenge(http.server.BaseHTTPRequestHandler):
             return
         body = self.rfile.read(int(self.headers["Content-Length"]))
         (fields,), method = xmlrpc.client.loads(body)
-        if method != "login_to_simulator" or fields["first"] != "Ada":
+        if method != "login_to_simulator" or fields["first"] not in ("Ada", "Bea"):
             raise ValueError("Unexpected login")
         token = fields.pop("token")
         remembered = fields.pop("mfa_hash")
+        if fields["first"] == "Bea":
+            if token or remembered or not self.server.expected_grant:
+                raise ValueError("Unexpected switch")
+            self.server.events.append("switch")
+            self.refuse("key")
+            return
         if remembered != self.server.expected_grant:
             raise ValueError("Unexpected device trust")
         self.server.expected_grant = ""
         if not token:
-            if remembered and self.server.answers == 7:
+            if remembered and self.server.answers == 7 and self.server.events.count("reuse") < 2:
                 self.server.events.append("reuse")
+                self.server.expected_grant = remembered
                 self.server.modern = True
                 roster = self.server.friends.keys() - {self.server.recent}
                 self.respond(region_login(fields, secrets.token_hex(24), roster))
@@ -215,6 +222,9 @@ class Challenge(http.server.BaseHTTPRequestHandler):
                     self.server.expected_grant = grant
                 self.respond(region_login(fields, grant, self.server.friends))
                 return
+        self.refuse(reason)
+
+    def refuse(self, reason):
         result = {"login": "false", "reason": reason}
         self.respond(xmlrpc.client.dumps((result,), methodresponse=True).encode())
 
@@ -306,7 +316,8 @@ def walkthrough(device, directory, password, run_ui, region, check_removals, pee
                 expected = ["challenge", "challenge", "reject", "challenge", "repeat",
                             "challenge", "accept", "challenge", "accept",
                             "challenge", "reject", "challenge", "accept",
-                            "challenge", "accept", "reuse", "challenge"]
+                            "challenge", "accept", "reuse", "switch", "reuse",
+                            "challenge", "challenge", "challenge"]
                 assert server.show.is_set() and server.sent == set(pictures) and server.missing
                 assert server.downloaded == set(thumbnails)
                 assert server.reconnected

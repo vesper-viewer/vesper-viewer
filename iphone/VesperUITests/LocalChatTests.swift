@@ -9,6 +9,9 @@ final class LocalChatTests: XCTestCase {
     private var nearby: XCUIElement { app.buttons["Nearby"] }
     private var composer: XCUIElement { app.descendants(matching: .any)["composer"] }
     private var send: XCUIElement { app.buttons["Send"] }
+    private var forget: XCUIElement { app.buttons["Forget saved login"] }
+    private var savedAccount: String?
+    private var enteredAccount = ""
 
     func testLocalConversation() async throws {
         continueAfterFailure = false
@@ -18,7 +21,7 @@ final class LocalChatTests: XCTestCase {
         app.launchEnvironment["COVE_LOCAL"] = "1"
         app.launchEnvironment["COVE_HOLD_LOGIN"] = "1"
         app.launch()
-        assertEmptyForm()
+        assertForm()
         capture("local-login")
         cancelAcceptedLogin(password)
         relaunch()
@@ -240,6 +243,11 @@ final class LocalChatTests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Ben Resident’s hat tips"].exists)
         capture("history-other-return")
         signOut()
+        forget.tap()
+        savedAccount = nil
+        XCTAssertTrue(forget.waitForNonExistence(timeout: 10))
+        assertForm()
+        relaunch()
     }
 
     private func checkReceipt(_ text: String) {
@@ -268,40 +276,47 @@ final class LocalChatTests: XCTestCase {
         XCTAssertFalse(app.buttons["Sign out"].exists)
         capture("local-cancelling")
         finish.tap()
-        waitForEmptyForm()
+        expectation(for: NSPredicate(format: "enabled == YES"), evaluatedWith: username)
+        waitForExpectations(timeout: 75)
+        assertForm()
         capture("local-cancelled")
     }
 
-    private func waitForEmptyForm() {
-        expectation(for: NSPredicate(format: "enabled == YES"), evaluatedWith: username)
-        waitForExpectations(timeout: 75)
-        assertEmptyForm()
-    }
-
     private func enter(_ password: String, account: String = "Ada Resident") {
+        enteredAccount = account
+        if account == savedAccount {
+            app.buttons["Log in"].tap()
+            return
+        }
         username.tap()
+        if let savedAccount {
+            username.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: savedAccount.count))
+        }
         username.typeText(account + "\n")
         app.secureTextFields["Password"].typeText(password + "\n")
     }
 
     private func signOut() {
         app.buttons["Sign out"].tap()
+        savedAccount = enteredAccount
         XCTAssertTrue(username.waitForExistence(timeout: 75))
-        assertEmptyForm()
+        assertForm()
     }
 
     private func relaunch() {
         app.terminate()
         app.launch()
-        assertEmptyForm()
+        assertForm()
     }
 
-    private func assertEmptyForm() {
+    private func assertForm() {
         XCTAssertTrue(username.waitForExistence(timeout: 10))
         XCTAssertTrue(username.isEnabled)
-        XCTAssertEqual(username.value as? String, "Username")
-        XCTAssertEqual(app.secureTextFields["Password"].value as? String, "Password")
-        XCTAssertFalse(app.buttons["Log in"].isEnabled)
+        XCTAssertEqual(username.value as? String, savedAccount ?? "Username")
+        XCTAssertEqual(app.secureTextFields["Password"].value as? String,
+                       savedAccount == nil ? "Password" : "Saved password")
+        XCTAssertEqual(app.buttons["Log in"].isEnabled, savedAccount != nil)
+        XCTAssertEqual(forget.exists, savedAccount != nil)
         XCTAssertFalse(nearby.exists)
         XCTAssertFalse(app.buttons["Sign out"].exists)
     }

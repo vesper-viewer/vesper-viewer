@@ -22,12 +22,21 @@ struct DeviceTrust: Codable {
 struct SavedLogin: Codable {
     let password: String
     let remember: Bool
-    let trust: DeviceTrust?
+    var trust: DeviceTrust?
+    var signedOut = false
 
     init(password: String, remember: Bool = true, trust: DeviceTrust? = nil) {
         self.password = password
         self.remember = remember
         self.trust = remember ? trust : nil
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        password = try values.decode(String.self, forKey: .password)
+        remember = try values.decode(Bool.self, forKey: .remember)
+        trust = try values.decodeIfPresent(DeviceTrust.self, forKey: .trust)
+        signedOut = try values.decodeIfPresent(Bool.self, forKey: .signedOut) ?? false
     }
 
     func options(owner: String, account: String, device: Data, now: Date) -> (Bool, DeviceTrust?) {
@@ -72,28 +81,40 @@ struct Keychain {
         return (username, try SavedLogin.decode(data))
     }
 
-    func load() throws -> Credentials? {
+    func load() throws -> (login: Credentials, signedOut: Bool)? {
         guard let (username, saved) = try read() else { return nil }
-        return Credentials(username: username, password: saved.password)
+        return (Credentials(username: username, password: saved.password), saved.signedOut)
+    }
+
+    func signOut() throws -> String? {
+        guard case (let username, var saved)? = try read() else { return nil }
+        saved.signedOut = true
+        try write(saved, for: username)
+        return username
     }
 
     func options(for account: String, device: Data, now: Date = .now) throws -> (Bool, DeviceTrust?) {
         guard let (username, saved) = try read() else { return (true, nil) }
         let options = saved.options(owner: username, account: account, device: device, now: now)
-        if saved.trust != nil && options.1 == nil { try invalidate(for: username) }
+        if saved.trust != nil && options.1 == nil { try invalidate(for: account) }
         return options
     }
 
     func invalidate(for account: String) throws {
-        guard let (username, saved) = try read(), username.utf8.elementsEqual(account.utf8),
+        guard case (let username, var saved)? = try read(), username.utf8.elementsEqual(account.utf8),
               saved.trust != nil else { return }
-        try save(Credentials(username: username, password: saved.password), remember: saved.remember)
+        saved.trust = nil
+        try write(saved, for: username)
     }
 
     func save(_ credentials: Credentials, remember: Bool = true, trust: DeviceTrust? = nil) throws {
-        let saved = SavedLogin(password: credentials.password, remember: remember, trust: trust)
+        try write(SavedLogin(password: credentials.password, remember: remember, trust: trust),
+                  for: credentials.username)
+    }
+
+    private func write(_ saved: SavedLogin, for username: String) throws {
         let values: [CFString: Any] = [
-            kSecAttrAccount: credentials.username,
+            kSecAttrAccount: username,
             kSecValueData: try saved.encoded(),
             kSecAttrAccessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         ]

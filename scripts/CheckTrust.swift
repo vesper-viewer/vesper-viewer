@@ -22,6 +22,14 @@ struct CheckTrust {
         let disabled = SavedLogin(password: legacy.password, remember: false, trust: trust)
         let restored = try SavedLogin.decode(disabled.encoded())
         precondition(!restored.remember && restored.trust == nil)
-        print("Legacy login, account, device, original expiry and opt-out passed.")
+        let unmarked = Data([0xff]) + Data(#"{"password":" synthetic ","remember":true}"#.utf8)
+        let older = try SavedLogin.decode(unmarked)
+        precondition(!legacy.signedOut && !older.signedOut && older.password == legacy.password)
+        var paused = loaded
+        paused.signedOut = true
+        let kept = try SavedLogin.decode(paused.encoded())
+        precondition(kept.signedOut && kept.password == legacy.password)
+        precondition(kept.trust?.value == trust.value && kept.trust?.issued == issued)
+        print("Legacy login, account, device, original expiry, opt-out and sign-out passed.")
     }
 }
