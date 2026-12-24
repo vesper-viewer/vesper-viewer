@@ -604,7 +604,7 @@ dependencies = [
 [[package]]
 name = "vesper-engine"
 version = "0.1.0"
-source = "git+https://github.com/vesper-viewer/vesper-engine?rev=11f81a6190b424898882778179b9c18fddc5e292#11f81a6190b424898882778179b9c18fddc5e292"
+source = "git+https://github.com/vesper-viewer/vesper-engine?rev=8e8183bd28ede68f440f008d225073ad03ee1d41#8e8183bd28ede68f440f008d225073ad03ee1d41"
 dependencies = [
  "md5",
  "mio",
@@ -628,7 +628,7 @@ dependencies = [
 [[package]]
 name = "vesper-proto"
 version = "0.1.0"
-source = "git+https://github.com/vesper-viewer/vesper-engine?rev=11f81a6190b424898882778179b9c18fddc5e292#11f81a6190b424898882778179b9c18fddc5e292"
+source = "git+https://github.com/vesper-viewer/vesper-engine?rev=8e8183bd28ede68f440f008d225073ad03ee1d41#8e8183bd28ede68f440f008d225073ad03ee1d41"
 
 [[package]]
 name = "wasi"

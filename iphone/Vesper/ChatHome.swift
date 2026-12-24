@@ -102,11 +102,7 @@ private struct ChatsList: View {
                             ForEach(snapshot.friends, id: \.person.id) { friend in
                                 Button { chats.open(friend.person) } label: {
                                     VStack(spacing: 6) {
-                                        #if COVE_PROOF || COVE_DEVICE
-                                        FriendPicture(chats: chats, friend: friend)
-                                        #else
-                                        Avatar(person: friend.person, online: friend.online, size: 47)
-                                        #endif
+                                        Avatar(chats: chats, person: friend.person, online: friend.online, size: 47)
                                         Text(friend.person.name).font(.footnote).fixedSize()
                                     }
                                     .frame(minWidth: 60)
@@ -131,10 +127,13 @@ private struct ChatsList: View {
                     }
                     Button { chats.open(row.peer) } label: {
                         HStack(spacing: 11) {
-                            Avatar(person: row.peer, online: presence(row.peer), size: 45)
+                            Avatar(
+                                chats: chats, person: row.peer, online: presence(row.peer),
+                                size: 45, direct: row.direct
+                            )
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(row.peer.name).font(.callout.weight(.semibold))
-                                Text(row.last.preview)
+                                Text("\(row.last.previewPrefix)\(row.last.renderedText)")
                                     .accessibilityValue(row.last.delivery)
                                     .font(.subheadline).foregroundStyle(Color.coveSecondary)
                             }
@@ -194,10 +193,17 @@ extension Person {
 }
 
 private struct Avatar: View {
+    let chats: Chats
     let person: Person
     let online: Bool?
     let size: CGFloat
-    var picture: CGImage? = nil
+    var direct = false
+    @State private var picture: CGImage?
+    @State private var visible = false
+
+    private var pictureID: String? {
+        visible && (online != nil || direct) ? person.id : nil
+    }
 
     var body: some View {
         let image = picture.map { Image(decorative: $0, scale: 1) } ?? Image("av\(person.paletteIndex)")
@@ -211,31 +217,22 @@ private struct Avatar: View {
                 }
             }
             .accessibilityHidden(true)
-    }
-}
-
-#if COVE_PROOF || COVE_DEVICE
-private struct FriendPicture: View {
-    let chats: Chats
-    let friend: Friend
-    @State private var visible = false
-    @State private var image: CGImage?
-
-    var body: some View {
-        Avatar(person: friend.person, online: friend.online, size: 47, picture: image)
+            #if COVE_PROOF || COVE_DEVICE
             .onGeometryChange(for: Bool.self) { geometry in
-                let frame = geometry.frame(in: .local)
-                guard let horizontal = geometry.bounds(of: .scrollView(axis: .horizontal)),
-                      let vertical = geometry.bounds(of: .scrollView(axis: .vertical)) else { return false }
-                return horizontal.intersection(vertical).intersects(frame)
+                guard var viewport = geometry.bounds(of: .scrollView(axis: .vertical)) else { return false }
+                if let strip = geometry.bounds(of: .scrollView(axis: .horizontal)) {
+                    viewport = viewport.intersection(strip)
+                }
+                return viewport.intersects(geometry.frame(in: .local))
             } action: { visible = $0 }
-            .task(id: visible ? friend.person.id : nil) {
-                image = nil
-                guard visible, let data = await chats.picture(for: friend.person.id),
-                      !Task.isCancelled else { return }
-                let decoded = await ThumbnailDecoder.shared.decode(data)
-                if !Task.isCancelled { image = decoded }
+            .task(id: pictureID) {
+                guard let pictureID else {
+                    picture = nil
+                    return
+                }
+                guard let image = await chats.picture(for: pictureID), !Task.isCancelled else { return }
+                picture = image
             }
+            #endif
     }
 }
-#endif

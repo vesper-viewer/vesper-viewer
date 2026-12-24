@@ -68,12 +68,15 @@ pub struct Conversation {
     pub error: Option<String>,
     #[serde(skip)]
     unread: usize,
+    #[serde(skip)]
+    direct: bool,
 }
 
 #[derive(Serialize)]
 pub struct Recent<'a> {
     pub peer: &'a Person,
     pub last: &'a Message,
+    pub direct: bool,
     pub unread: usize,
 }
 
@@ -180,6 +183,13 @@ impl Conversations {
         if conversation.peer.is_some() && sender.is_some() && self.active != Some(index) {
             conversation.unread += 1;
             self.unread += 1;
+        }
+        if let Some(peer) = &conversation.peer {
+            conversation.direct |= match source {
+                Source::Avatar => sender.as_ref().is_some_and(|person| person.id == peer.id),
+                Source::Pending => true,
+                _ => false,
+            };
         }
         self.last_id += 1;
         conversation.messages.push(Message {
@@ -289,6 +299,13 @@ impl Conversations {
         }
     }
 
+    /// Drafts, typing, system notices and objects alone do not establish an avatar DM.
+    pub fn has_direct_messages(&self, id: &str) -> bool {
+        self.conversations
+            .iter()
+            .any(|chat| chat.direct && chat.peer.as_ref().is_some_and(|peer| peer.id == id))
+    }
+
     pub fn nearby_avatar(&self, message: u64) -> Option<&Person> {
         let active = self.active()?;
         if active.peer.is_some() {
@@ -342,6 +359,7 @@ impl Conversations {
                 Some(Recent {
                     peer: conversation.peer.as_ref()?,
                     last: conversation.messages.last()?,
+                    direct: conversation.direct,
                     unread: conversation.unread,
                 })
             })

@@ -18,11 +18,13 @@ Cove prompts for a six-digit code only when the server requests one. Enter the c
 
 Tap a speaker’s name in Nearby to view their profile or open an IM. Each conversation keeps its own draft until you send it or sign out. In IMs and Nearby, an outgoing bubble stays muted until the region acknowledges it. The recipient may still be offline.
 
+Start a message with `/me ` to show the action in italics in IMs, Nearby and recent previews. For example, `/me waves` appears as *waves*. A possessive such as `/me's hat tips` appears as *Your hat tips* to you and includes your name for other people using Cove. Sending, retrying and saving the message keep the original command.
+
 Invalid text stays in the composer so you can correct it. If a send fails, the original text stays in its bubble. Tap **Retry** under that bubble to send it again in the same conversation. If Cove couldn’t send the message at all, Retry sends it immediately. If the first copy might have arrived, Cove asks you to confirm first.
 
 Retry leaves your current draft alone and remains available after you reconnect as the same avatar. Cove never retries a failed message automatically.
 
-Friends lists online friends first. Each group sorts by full display name, with unresolved friends shown last as **Unknown**. A visible friend’s picture loads on demand. Their avatar artwork and presence stay visible while waiting or if no picture is available. Tap a friend to open their IM.
+Friends lists online friends first. Each group sorts by full display name, with unresolved friends shown last as **Unknown**. Cove loads profile pictures for visible friends and recent IMs, including conversations with people outside the friend list. Stock artwork remains while a picture loads or if it’s unavailable. Only friends have a presence indicator. Tap a friend to open their IM.
 
 If the region supports offline storage, Cove requests stored IMs when Chats opens after sign-in. A cancelled login leaves them on the region. The test region delivers each stored IM only once.
 

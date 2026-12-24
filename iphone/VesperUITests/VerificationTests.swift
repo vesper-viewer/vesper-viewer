@@ -161,6 +161,10 @@ final class VerificationTests: XCTestCase {
         capture("remembered")
         let restored = app.buttons["recent-" + recipient]
         XCTAssertTrue(restored.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["friend-" + recipient].exists)
+        try await checkPicture(app.buttons[otherID], orange: false)
+        try await checkPicture(restored, orange: true, recent: true)
+        capture("picture-recent")
         restored.tap()
         checkBubble("Private test", "Received by region")
         XCTAssertFalse(app.buttons["Retry"].exists)
@@ -183,10 +187,13 @@ final class VerificationTests: XCTestCase {
         assertEmptyForm()
     }
 
-    private func checkPicture(_ button: XCUIElement, orange: Bool) async throws {
+    private func checkPicture(_ button: XCUIElement, orange: Bool, recent: Bool = false) async throws {
         // Compare colors across the whole tile so a changed fallback alone cannot pass.
         for _ in 0..<12 {
-            let image = try XCTUnwrap(button.screenshot().image.cgImage)
+            let tile = try XCTUnwrap(button.screenshot().image.cgImage)
+            let image = recent ? try XCTUnwrap(tile.cropping(to: CGRect(
+                x: 0, y: 0, width: tile.height, height: tile.height
+            ))) : tile
             var pixels = [UInt8](repeating: 0, count: 32 * 32 * 4)
             let matches = try pixels.withUnsafeMutableBytes { bytes in
                 let context = try XCTUnwrap(CGContext(

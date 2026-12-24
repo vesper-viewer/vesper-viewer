@@ -34,6 +34,7 @@ Check the test result and open every screenshot in `$out/screens`. The export ma
 - Check that Friends sits above IMs. In **chats**, check online first, then alphabetical full display names in each group with Unknown last. In **read** and **recent-reply**, check that Theo resolves, moves online then offline, counts change and recent IM order stays put. Open each Mira Vale and check only the right one has the draft.
 - Type an IM draft, switch to Nearby and type a different reply. Check the speaker labels, bubble shapes, keyboard and bottom tabs.
 - Return through the friend row. Check that the IM draft survived and that the reply updates the recent conversation.
+- In **emote-bubbles**, check that `/message`, a mid-sentence `/me` and a bare `/me` stay literal. Check italic *Your hat tips* and *waves hello*. In **emote-preview**, check that the sender prefix stays upright and only the action is italic.
 - Check empty and unavailable states. Confirm that repeating a message produces two bubbles. Start an IM from the roster and check multiline input and wrapping.
 
 The Proof configuration enables simulator samples. Replies stay in memory. The sample login accepts one made-up password and never contacts a server. Each test uses its own Keychain item. Never type a real password during these checks.

@@ -245,3 +245,44 @@ fn first_open_recovers_after_running_out_of_space() {
     incoming(&mut dir.login("proof", 1), 2, "saved");
     assert_eq!(dir.login("proof", 1).snapshot().unread, 1);
 }
+
+#[test]
+fn a_picture_needs_a_direct_avatar_exchange_even_after_restore() {
+    let dir = Folder::new();
+    let mut chats = dir.login("proof", 1);
+    let id = peer(2).id;
+    chats.open(Some(peer(2)));
+    chats.edit("a draft".into());
+    chats.receive(None, peer(2), "nearby".into(), 1, Source::Avatar);
+    for source in [Source::System, Source::Object] {
+        chats.receive(Some(peer(2)), peer(2), "notice".into(), 2, source);
+    }
+    assert!(!chats.has_direct_messages(&id));
+    assert!(!chats.snapshot().recent[0].direct);
+    incoming(&mut chats, 2, "/me waves");
+    let snapshot = chats.snapshot();
+    assert_eq!(snapshot.recent.len(), 1);
+    assert_eq!(snapshot.recent[0].peer.id, id);
+    assert!(snapshot.recent[0].direct);
+    chats.open(Some(peer(3)));
+    chats.edit("/me nods".into());
+    let sent = chats.accepted(3);
+    chats.settle(sent, true);
+    chats.receive(Some(peer(3)), peer(1), "notice".into(), 4, Source::System);
+    drop(chats);
+
+    let mut restored = dir.login("proof", 1);
+    assert!(restored.snapshot().recent.iter().all(|row| row.direct));
+    assert!(restored.has_direct_messages(&id));
+    assert!(restored.has_direct_messages(&peer(3).id));
+    assert!(!restored.has_direct_messages(&peer(4).id));
+    restored.open(Some(peer(2)));
+    assert_eq!(
+        restored.active().unwrap().messages.last().unwrap().text,
+        "/me waves"
+    );
+    restored.open(Some(peer(3)));
+    assert_eq!(restored.active().unwrap().messages[0].text, "/me nods");
+    restored.clear_history();
+    assert!(!restored.has_direct_messages(&id));
+}

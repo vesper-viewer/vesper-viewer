@@ -2,6 +2,13 @@
 
 import SwiftUI
 
+extension Message {
+    var renderedText: Text {
+        if let action { return Text(verbatim: action).italic() }
+        return Text(verbatim: text)
+    }
+}
+
 struct ConversationView: View {
     let conversation: Conversation
     let chats: Chats
@@ -144,6 +151,7 @@ private struct Bubble: View {
 
     var body: some View {
         let mine = message.sender == nil
+        let label = message.action ?? message.text
         HStack(spacing: 0) {
             if mine { Spacer(minLength: 32) }
             VStack(alignment: mine ? .trailing : .leading, spacing: 4) {
@@ -153,7 +161,7 @@ private struct Bubble: View {
                         .foregroundStyle(sender.speakerColor)
                         .padding(.leading, 8)
                 }
-                Text(message.text)
+                message.renderedText
                     .font(.callout)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 13)
@@ -163,7 +171,7 @@ private struct Bubble: View {
                                                            bottomLeadingRadius: 18,
                                                            bottomTrailingRadius: mine ? 4 : 18,
                                                            topTrailingRadius: 18))
-                    .accessibilityLabel(mine ? "You, \(message.text)" : message.text)
+                    .accessibilityLabel(mine ? "You, \(label)" : label)
                     .accessibilityValue(message.delivery)
                 #if COVE_PROOF || COVE_DEVICE
                 if let ticket = message.retry { retry(ticket) }

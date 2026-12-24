@@ -48,19 +48,19 @@ def certificates(directory, device):
 ORIGIN = "https://127.0.0.1:9443"
 
 
-def picture(directory, color, raw):
-    # Two easily distinguished synthetic pictures. Exercise both JP2 and raw J2K.
-    ppm, jp2 = directory / "avatar.ppm", directory / "avatar.jp2"
-    pixels = bytearray(b"P6\n256 256\n255\n")
-    for y in range(256):
-        for x in range(256):
-            stripe = abs(x - (y if raw else 255 - y)) < 18
+def picture(directory, color, fmt, reverse=False):
+    ppm, image = directory / "avatar.ppm", directory / ("avatar.jpeg" if fmt == "jpeg" else "avatar.jp2")
+    size = 100 if fmt == "jpeg" else 256
+    pixels = bytearray(f"P6\n{size} {size}\n255\n".encode())
+    for y in range(size):
+        for x in range(size):
+            stripe = abs(x - (y if reverse else size - 1 - y)) < size // 14
             pixels.extend((255, 255, 255) if stripe else color)
     ppm.write_bytes(pixels)
-    subprocess.run(["sips", "-s", "format", "jp2", ppm, "--out", jp2],
+    subprocess.run(["sips", "-s", "format", "jp2" if fmt == "j2k" else fmt, ppm, "--out", image],
                    check=True, stdout=subprocess.DEVNULL)
-    data = jp2.read_bytes()
-    return data.split(b"jp2c", 1)[1] if raw else data
+    data = image.read_bytes()
+    return data.split(b"jp2c", 1)[1] if fmt == "j2k" else data
 
 
 def region_login(fields, grant, friends):
@@ -101,6 +101,23 @@ class Challenge(http.server.BaseHTTPRequestHandler):
                 self.server.show.set()
             self.send_response(204)
             self.end_headers()
+            return
+        if self.path.startswith("/cap/profile/"):
+            avatar = self.path.removeprefix("/cap/profile/")
+            if avatar not in self.server.friends or self.headers.get("Accept") != "application/llsd+xml":
+                raise ValueError("Unexpected profile request")
+            image = self.server.images.get(avatar, uuid.UUID(int=0))
+            self.respond((
+                f"<llsd><map><key>id</key><uuid>{avatar}</uuid>"
+                f"<key>sl_image_id</key><uuid>{image}</uuid></map></llsd>"
+            ).encode(), "application/llsd+xml")
+            return
+        if self.path.endswith("/100x100.jpg"):
+            image = self.path.split("/")[1]
+            if self.path != f"/{image}/100x100.jpg" or self.headers.get("Accept") != "image/jpeg":
+                raise ValueError("Unexpected thumbnail request")
+            self.respond(self.server.thumbnails[image], "image/jpeg")
+            self.server.downloaded.add(image)
             return
         if self.path.startswith("/texture?texture_id="):
             key = self.path.split("=", 1)[1]
@@ -143,6 +160,9 @@ class Challenge(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         if self.server.trusted and self.path == "/seed":
             request = self.rfile.read(int(self.headers["Content-Length"]))
+            if self.server.modern and b"AgentProfile" in request:
+                self.respond(f"<llsd><map><key>AgentProfile</key><uri>{ORIGIN}/cap/profile</uri></map></llsd>".encode())
+                return
             key, path = ("GetTexture", "texture") if b"GetTexture" in request else ("GetDisplayNames", "names")
             self.respond(f"<llsd><map><key>{key}</key><string>{ORIGIN}/{path}</string></map></llsd>".encode())
             return
@@ -162,7 +182,9 @@ class Challenge(http.server.BaseHTTPRequestHandler):
         if not token:
             if remembered and self.server.answers == 7:
                 self.server.events.append("reuse")
-                self.respond(region_login(fields, secrets.token_hex(24), self.server.friends))
+                self.server.modern = True
+                roster = self.server.friends.keys() - {self.server.recent}
+                self.respond(region_login(fields, secrets.token_hex(24), roster))
                 return
             if self.server.paused:
                 self.server.resume()
@@ -243,14 +265,25 @@ def walkthrough(device, directory, password, run_ui, region, check_removals, pee
     with tempfile.TemporaryDirectory() as folder:
         invalid, valid = certificates(Path(folder), device)
         missing, first, second = sorted(peers)
-        pictures = {first: picture(Path(folder), (255, 80, 10), False),
-                    second: picture(Path(folder), (0, 195, 224), True)}
+        images = {key: str(uuid.uuid4()) for key in (first, second, missing)}
+        thumbnails = {
+            images[first]: picture(Path(folder), (255, 80, 10), "jpeg"),
+            images[second]: picture(Path(folder), (0, 195, 224), "jpeg", reverse=True),
+            images[missing]: b"\xff\xd8\xffinvalid",
+        }
+        pictures = {first: picture(Path(folder), (255, 80, 10), "jp2"),
+                    second: picture(Path(folder), (0, 195, 224), "j2k", reverse=True)}
     for tls, test, bundle in [(invalid, "testWrongCertificate", "Certificate"),
                               (valid, "testChallenge", "Challenge")]:
         with Server(tls, tls is valid, region) as server:
             server.check_removals = check_removals
             server.friends = {first: "Bea Sea", second: "Bea Sea", missing: "Zoë Moon", str(uuid.uuid4()): None}
             server.pictures = pictures
+            server.recent = first
+            server.modern = False
+            server.images = images
+            server.thumbnails = thumbnails
+            server.downloaded = set()
             server.show_names = threading.Event()
             server.loading = threading.Event()
             server.show = threading.Event()
@@ -275,6 +308,7 @@ def walkthrough(device, directory, password, run_ui, region, check_removals, pee
                             "challenge", "reject", "challenge", "accept",
                             "challenge", "accept", "reuse", "challenge"]
                 assert server.show.is_set() and server.sent == set(pictures) and server.missing
+                assert server.downloaded == set(thumbnails)
                 assert server.reconnected
                 assert server.events == expected and server.requests == len(expected), server.events
                 print("HTTPS requests:", *server.events, flush=True)
