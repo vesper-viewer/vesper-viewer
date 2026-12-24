@@ -132,7 +132,7 @@ final class VerificationTests: XCTestCase {
         answer()
         XCTAssertTrue(refused.waitForExistence(timeout: 75))
         XCTAssertFalse(composer.exists)
-        XCTAssertTrue(app.buttons["Sign out"].exists)
+        XCTAssertTrue(app.buttons["Forget saved login"].exists)
         capture("reconnect-refused")
         let field = app.secureTextFields["Password"]
         field.tap()
@@ -175,6 +175,38 @@ final class VerificationTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["No messages yet"].waitForExistence(timeout: 5))
         capture("history-same-name")
         app.buttons["Sign out"].tap()
+        assertSavedForm()
+        capture("verified-signed-out")
+        app.terminate()
+        app.launch()
+        assertSavedForm()
+        switchApps()
+        assertSavedForm()
+        enter(password, account: "Bea Resident")
+        XCTAssertTrue(refused.waitForExistence(timeout: 75))
+        app.terminate()
+        app.launch()
+        assertSavedForm()
+
+        let logIn = app.buttons["Log in"]
+        logIn.tap()
+        XCTAssertTrue(restored.waitForExistence(timeout: 75))
+        XCTAssertFalse(code.exists)
+        capture("one-tap-trusted")
+        app.buttons["Sign out"].tap()
+        assertSavedForm()
+        for name in ["one-tap-challenged", "one-tap-untrusted"] {
+            logIn.tap()
+            waitForCode()
+            XCTAssertEqual(remember.value as? String, "1")
+            capture(name)
+            app.buttons["Cancel"].tap()
+            assertSavedForm()
+            app.terminate()
+            app.launch()
+            assertSavedForm()
+        }
+        app.buttons["Forget saved login"].tap()
         assertEmptyForm()
         app.terminate()
         app.launch()
@@ -276,11 +308,25 @@ final class VerificationTests: XCTestCase {
         XCTAssertEqual(app.secureTextFields["Password"].value as? String, "Password")
         XCTAssertFalse(code.exists)
         XCTAssertFalse(app.buttons["Sign out"].exists)
+        XCTAssertFalse(app.buttons["Forget saved login"].exists)
     }
 
-    private func enter(_ password: String) {
+    private func assertSavedForm() {
+        XCTAssertTrue(app.buttons["Forget saved login"].waitForExistence(timeout: 75))
+        XCTAssertEqual(username.value as? String, "Ada Resident")
+        XCTAssertEqual(app.secureTextFields["Password"].value as? String, "Saved password")
+        XCTAssertTrue(app.buttons["Log in"].isEnabled)
+        XCTAssertFalse(code.exists)
+        XCTAssertFalse(app.buttons["Nearby"].exists)
+        XCTAssertFalse(app.buttons["Sign out"].exists)
+    }
+
+    private func enter(_ password: String, account: String = "Ada Resident") {
         username.tap()
-        username.typeText("Ada Resident\n")
+        if let old = username.value as? String, old != "Username" {
+            username.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count))
+        }
+        username.typeText(account + "\n")
         app.secureTextFields["Password"].typeText(password + "\n")
     }
 

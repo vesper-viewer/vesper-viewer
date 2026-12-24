@@ -20,7 +20,7 @@ final class SignIn {
 
     var credentials = Credentials()
     private(set) var phase: Phase
-    private var savedLogin = false
+    private var savedAccount: String?
     private var closeSession: Logout?
     private let keychain: Keychain
     private let login: Login?
@@ -54,10 +54,13 @@ final class SignIn {
         }
     }
 
-    var canSignOut: Bool {
+    var usesSavedPassword: Bool {
+        credentials.password.isEmpty && credentials.username == savedAccount
+    }
+
+    var canForget: Bool {
         switch phase {
-        case .signedIn: true
-        case .ready, .failed: savedLogin
+        case .ready, .failed: savedAccount != nil
         default: false
         }
     }
@@ -65,7 +68,8 @@ final class SignIn {
     var canSubmit: Bool {
         switch phase {
         case .ready, .failed:
-            !credentials.username.allSatisfy(\.isWhitespace) && !credentials.password.isEmpty
+            usesSavedPassword
+                || !credentials.username.allSatisfy(\.isWhitespace) && !credentials.password.isEmpty
         default: false
         }
     }
@@ -77,9 +81,9 @@ final class SignIn {
                 phase = .ready
                 return
             }
-            savedLogin = true
-            credentials.username = saved.username
-            connect(saved)
+            offer(saved.login.username)
+            if saved.signedOut { phase = .ready }
+            else { connect(saved.login) }
         } catch {
             phase = .failed("Couldn’t read your saved login. Log in again.")
         }
@@ -87,13 +91,26 @@ final class SignIn {
 
     func submit() {
         guard canSubmit else { return }
-        connect(credentials)
+        guard usesSavedPassword else {
+            connect(credentials)
+            return
+        }
+        guard let saved = try? keychain.load() else {
+            phase = .failed("Couldn’t read your saved login. Log in again.")
+            return
+        }
+        connect(saved.login)
+    }
+
+    private func offer(_ account: String?) {
+        savedAccount = account
+        credentials = Credentials(username: account ?? "")
     }
 
     func cancel() {
         guard case .connecting = phase else { return }
         phase = .cancelling
-        credentials = Credentials()
+        offer(savedAccount)
         cancelLogin?()
     }
 
@@ -126,10 +143,10 @@ final class SignIn {
             do {
                 if let saveLogin { try saveLogin(submitted) }
                 else { try keychain.save(submitted) }
-                savedLogin = true
+                savedAccount = submitted.username
                 phase = .signedIn(warning: nil)
             } catch {
-                savedLogin = false
+                savedAccount = nil
                 phase = .signedIn(warning: "Couldn’t save your login on this iPhone.")
             }
         }
@@ -137,28 +154,40 @@ final class SignIn {
 
     #if COVE_PROOF || COVE_DEVICE
     func connectionLost() {
-        guard case .signedIn = phase, savedLogin else { return }
+        guard case .signedIn = phase, savedAccount != nil else { return }
         phase = .starting
     }
     #endif
 
     func signOut() {
-        guard canSignOut else { return }
+        guard case .signedIn = phase else { return }
+        do {
+            offer(try keychain.signOut())
+            endSession(.ready)
+        } catch {
+            offer(savedAccount)
+            endSession(.failed("Couldn’t update your saved login. Vesper may log in when you reopen it."))
+        }
+    }
+
+    func forget() {
+        guard canForget else { return }
         do {
             try keychain.remove()
         } catch {
-            let message = "Couldn’t remove your saved login. Try signing out again."
-            if case .signedIn = phase { phase = .signedIn(warning: message) }
-            else { phase = .failed(message) }
+            phase = .failed("Couldn’t forget your saved login. Try again.")
             return
         }
-        credentials = Credentials()
-        savedLogin = false
+        offer(nil)
+        endSession(.ready)
+    }
+
+    private func endSession(_ next: Phase) {
         phase = .signingOut
         Task {
             await closeSession?(.signOut)
             closeSession = nil
-            phase = .ready
+            phase = next
         }
     }
 }

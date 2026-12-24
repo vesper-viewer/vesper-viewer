@@ -90,7 +90,9 @@ struct Welcome: View {
                             .onSubmit { focus = .password }
                     }
                     field("lock") {
-                        SecureField("Password", text: $signIn.credentials.password, prompt: prompt("Password"))
+                        SecureField("Password", text: $signIn.credentials.password,
+                                    prompt: prompt(signIn.usesSavedPassword ? "Saved password" : "Password"))
+                            .accessibilityLabel("Password")
                             .textContentType(.password)
                             .submitLabel(.go)
                             .focused($focus, equals: .password)
@@ -119,8 +121,8 @@ struct Welcome: View {
                     Button("Cancel", action: signIn.cancel)
                         .frame(minHeight: 44)
                 }
-                if signIn.canSignOut {
-                    Button("Sign out", action: signIn.signOut)
+                if signIn.canForget {
+                    Button("Forget saved login", action: signIn.forget)
                         .frame(minHeight: 44)
                 }
                 if let notice {
