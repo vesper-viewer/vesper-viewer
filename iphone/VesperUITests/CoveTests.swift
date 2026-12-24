@@ -314,10 +314,14 @@ final class CoveTests: XCTestCase {
         for _ in 0..<12 where !(earlier.exists && earlier.isHittable) { app.scrollViews.firstMatch.swipeDown() }
         let oldest = app.staticTexts["Harbor log 70"]
         XCTAssertTrue(oldest.isHittable)
+        Thread.sleep(forTimeInterval: 0.7)
+        let place = oldest.frame.minY
+        capture("before-earlier")
         earlier.tap()
         Thread.sleep(forTimeInterval: 0.7)
         capture("earlier")
         XCTAssertTrue(oldest.isHittable)
+        XCTAssertEqual(oldest.frame.minY, place, accuracy: 1)
         app.scrollViews.firstMatch.swipeDown()
         XCTAssertTrue(app.staticTexts["Harbor log 69"].waitForExistence(timeout: 5))
     }

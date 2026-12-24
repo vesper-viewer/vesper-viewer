@@ -199,8 +199,13 @@ struct ConversationView: View {
                         }
                     }
                     .onChange(of: conversation.messages.first?.id) { oldest, _ in
-                        // Earlier messages load above the ones in view.
-                        if let oldest { proxy.scrollTo(oldest, anchor: .top) }
+                        // Earlier messages load above the ones in view, which stay where they are.
+                        guard let oldest else { return }
+                        var anchor = UnitPoint.top
+                        if let row = place.rows[oldest], let view = place.layout?.visible, view.height != row.height {
+                            anchor.y = (row.minY - view.minY) / (view.height - row.height)
+                        }
+                        proxy.scrollTo(oldest, anchor: anchor)
                     }
                     .scrollDismissesKeyboard(.interactively)
                 }
