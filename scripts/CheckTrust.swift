@@ -25,6 +25,9 @@ struct CheckTrust {
         let unmarked = Data([0xff]) + Data(#"{"password":" synthetic ","remember":true}"#.utf8)
         let older = try SavedLogin.decode(unmarked)
         precondition(!legacy.signedOut && !older.signedOut && older.password == legacy.password)
+        precondition(older.avatar == nil)
+        let reached = try SavedLogin.decode(SavedLogin(password: legacy.password, avatar: "synthetic").encoded())
+        precondition(reached.avatar == "synthetic")
         var paused = loaded
         paused.signedOut = true
         let kept = try SavedLogin.decode(paused.encoded())

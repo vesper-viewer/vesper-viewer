@@ -24,9 +24,12 @@ struct SavedLogin: Codable {
     let remember: Bool
     var trust: DeviceTrust?
     var signedOut = false
+    /// The avatar this login last reached, which names its chats on this iPhone.
+    let avatar: String?
 
-    init(password: String, remember: Bool = true, trust: DeviceTrust? = nil) {
+    init(password: String, avatar: String? = nil, remember: Bool = true, trust: DeviceTrust? = nil) {
         self.password = password
+        self.avatar = avatar
         self.remember = remember
         self.trust = remember ? trust : nil
     }
@@ -37,6 +40,7 @@ struct SavedLogin: Codable {
         remember = try values.decode(Bool.self, forKey: .remember)
         trust = try values.decodeIfPresent(DeviceTrust.self, forKey: .trust)
         signedOut = try values.decodeIfPresent(Bool.self, forKey: .signedOut) ?? false
+        avatar = try values.decodeIfPresent(String.self, forKey: .avatar)
     }
 
     func options(owner: String, account: String, device: Data, now: Date) -> (Bool, DeviceTrust?) {
@@ -81,9 +85,9 @@ struct Keychain {
         return (username, try SavedLogin.decode(data))
     }
 
-    func load() throws -> (login: Credentials, signedOut: Bool)? {
+    func load() throws -> (login: Credentials, signedOut: Bool, avatar: String?)? {
         guard let (username, saved) = try read() else { return nil }
-        return (Credentials(username: username, password: saved.password), saved.signedOut)
+        return (Credentials(username: username, password: saved.password), saved.signedOut, saved.avatar)
     }
 
     func signOut() throws -> String? {
@@ -107,8 +111,9 @@ struct Keychain {
         try write(saved, for: username)
     }
 
-    func save(_ credentials: Credentials, remember: Bool = true, trust: DeviceTrust? = nil) throws {
-        try write(SavedLogin(password: credentials.password, remember: remember, trust: trust),
+    func save(_ credentials: Credentials, avatar: String? = nil, remember: Bool = true,
+              trust: DeviceTrust? = nil) throws {
+        try write(SavedLogin(password: credentials.password, avatar: avatar, remember: remember, trust: trust),
                   for: credentials.username)
     }
 

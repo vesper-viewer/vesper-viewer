@@ -25,13 +25,13 @@ fi
 grep -F 'org.vesper-viewer.secondlife' "$tmp/strings" || fail "Missing Second Life Keychain service"
 grep -qF 'https://login.agni.lindenlab.com/cgi-bin/login.cgi' "$tmp/strings" || fail "Missing Linden login address"
 xcrun nm "$binary" > "$tmp/symbols"
-if grep -E ' _vesper_(login|sample|preview_reply|check_id0)$' "$tmp/symbols"; then
+if grep -E ' _vesper_(login|resume|sample|sample_history|sample_exchange|preview_reply|check_id0)$' "$tmp/symbols"; then
     fail "Found a test bridge entry point"
 fi
 xcrun otool -tvV "$binary" | grep -E '[[:space:]]bl[[:space:]].*(_vesper_|identifierForVendor|loginIdentifier|log_in_ios)' > "$tmp/calls"
 for symbol in identifierForVendor loginIdentifier 'vesper_engine.*Client.*log_in_ios_with_trust'; do
     grep -q "$symbol" "$tmp/calls" || fail "Missing call to $symbol"
 done
-for action in login_ios take_trust needs_code verify start_inbox clear_history more_chats earlier poll send retry logout; do
+for action in login_ios resume_ios take_trust needs_code verify start_inbox clear_history more_chats earlier poll send reading retry logout sign_out; do
     grep -E "_vesper_${action}$" "$tmp/calls" || fail "Missing call to vesper_$action"
 done

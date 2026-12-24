@@ -3,11 +3,31 @@
 import Foundation
 import Observation
 
+/// Losing the connection leaves the account signed in.
+struct Disconnected: LocalizedError {
+    let link: SignIn.Link
+    var errorDescription: String? { link.message }
+}
+
 @MainActor @Observable
 final class SignIn {
     enum Exit { case cancelled, signOut }
     typealias Logout = @MainActor (Exit) async -> Void
-    typealias Login = @MainActor (Credentials) async throws -> Logout
+    typealias Login = @MainActor (Credentials, _ reconnecting: Bool) async throws -> Logout
+
+    /// The network side of a signed-in account.
+    enum Link: Equatable {
+        case online, reconnecting
+        case interrupted(String)
+        case ended(String)
+
+        var message: String? {
+            switch self {
+            case .online, .reconnecting: nil
+            case .interrupted(let message), .ended(let message): message
+            }
+        }
+    }
 
     enum Phase {
         #if !COVE_DEVICE
@@ -20,10 +40,19 @@ final class SignIn {
 
     var credentials = Credentials()
     private(set) var phase: Phase
+    private(set) var link = Link.online
+    var isActive = false {
+        didSet {
+            guard isActive, !oldValue else { return }
+            if case .starting = phase { start() } else { recover() }
+        }
+    }
+    private var recoverAgain = false
     private var savedAccount: String?
     private var closeSession: Logout?
     private let keychain: Keychain
     private let login: Login?
+    private let resume: (@MainActor (String) -> Logout?)?
     private let saveLogin: (@MainActor (Credentials) throws -> Void)?
     private let cancelLogin: (@MainActor () -> Void)?
 
@@ -31,6 +60,7 @@ final class SignIn {
     init() {
         keychain = Keychain()
         login = nil
+        resume = nil
         saveLogin = nil
         cancelLogin = nil
         phase = .unavailable
@@ -38,11 +68,13 @@ final class SignIn {
     #endif
 
     init(keychain: Keychain, login: @escaping Login,
+         resume: (@MainActor (String) -> Logout?)? = nil,
          saveLogin: (@MainActor (Credentials) throws -> Void)? = nil,
          cancelLogin: (@MainActor () -> Void)? = nil) {
         self.saveLogin = saveLogin
         self.keychain = keychain
         self.login = login
+        self.resume = resume
         self.cancelLogin = cancelLogin
         phase = .starting
     }
@@ -82,8 +114,15 @@ final class SignIn {
                 return
             }
             offer(saved.login.username)
-            if saved.signedOut { phase = .ready }
-            else { connect(saved.login) }
+            if saved.signedOut {
+                phase = .ready
+            } else if let avatar = saved.avatar, let logout = resume?(avatar) {
+                closeSession = logout
+                phase = .signedIn(warning: nil)
+                reconnect(saved.login)
+            } else {
+                connect(saved.login)
+            }
         } catch {
             phase = .failed("Couldn’t read your saved login. Log in again.")
         }
@@ -108,7 +147,11 @@ final class SignIn {
     }
 
     func cancel() {
-        guard case .connecting = phase else { return }
+        switch phase {
+        case .connecting: break
+        case .signedIn where link == .reconnecting: break
+        default: return
+        }
         phase = .cancelling
         offer(savedAccount)
         cancelLogin?()
@@ -124,7 +167,7 @@ final class SignIn {
             }
             let logout: Logout
             do {
-                logout = try await login(submitted)
+                logout = try await login(submitted, false)
             } catch {
                 if case .cancelling = phase {
                     phase = .ready
@@ -138,26 +181,88 @@ final class SignIn {
                 phase = .ready
                 return
             }
-            closeSession = logout
-            credentials = Credentials()
+            accept(submitted, logout)
+        }
+    }
+
+    private func accept(_ submitted: Credentials, _ logout: @escaping Logout) {
+        closeSession = logout
+        credentials = Credentials()
+        link = .online
+        do {
+            if let saveLogin { try saveLogin(submitted) }
+            else { try keychain.save(submitted) }
+            savedAccount = submitted.username
+            phase = .signedIn(warning: nil)
+        } catch {
+            savedAccount = nil
+            phase = .signedIn(warning: "Couldn’t save your login on this iPhone.")
+        }
+    }
+
+    private func reconnect(_ saved: Credentials) {
+        guard let login else { return }
+        link = .reconnecting
+        recoverAgain = false
+        Task {
+            guard case .signedIn = phase else { return }
             do {
-                if let saveLogin { try saveLogin(submitted) }
-                else { try keychain.save(submitted) }
-                savedAccount = submitted.username
-                phase = .signedIn(warning: nil)
+                let logout = try await login(saved, true)
+                switch phase {
+                case .signedIn: accept(saved, logout)
+                case .cancelling:
+                    await logout(.cancelled)
+                    phase = .ready
+                default: break
+                }
             } catch {
-                savedAccount = nil
-                phase = .signedIn(warning: "Couldn’t save your login on this iPhone.")
+                switch phase {
+                case .signedIn: failed(error)
+                case .cancelling: phase = .ready
+                default: break
+                }
             }
         }
     }
 
-    #if COVE_PROOF || COVE_DEVICE
-    func connectionLost() {
-        guard case .signedIn = phase, savedAccount != nil else { return }
-        phase = .starting
+    private func failed(_ error: Error) {
+        guard let lost = error as? Disconnected else {
+            offer(savedAccount)
+            phase = .failed(error.localizedDescription)
+            return
+        }
+        link = lost.link
+        if recoverAgain { recover() }
     }
-    #endif
+
+    func connectionLost(_ link: Link) {
+        guard case .signedIn = phase else { return }
+        self.link = link
+        recover()
+    }
+
+    /// Try once more after losing the connection, returning to the app or regaining the network.
+    func recover() {
+        guard isActive, savedAccount != nil else { return }
+        switch link {
+        case .interrupted: retry()
+        case .reconnecting: recoverAgain = true
+        case .online, .ended: break
+        }
+    }
+
+    func retry() {
+        guard case .signedIn = phase, link.message != nil else { return }
+        do {
+            guard savedAccount != nil, let saved = try keychain.load() else {
+                phase = .failed("Log in again to reconnect.")
+                return
+            }
+            reconnect(saved.login)
+        } catch {
+            link = .interrupted("Couldn’t read your saved login. Unlock your iPhone and try again.")
+        }
+    }
 
     func signOut() {
         guard case .signedIn = phase else { return }

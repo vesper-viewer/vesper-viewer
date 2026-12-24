@@ -14,14 +14,27 @@ use vesper_engine::{
     Speaker, SpeakerKind, Uuid,
 };
 
+/// Why a connection is over. The avatar's chats outlive all three.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+enum End {
+    /// The network or service failed. The same login can try again.
+    Interrupted,
+    /// The region or the person ended it, or the service declined without a known reason.
+    /// Only the person can try again.
+    Ended,
+    /// The service needs something from the person first.
+    Refused,
+}
+
 #[derive(Default, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Connection {
+    avatar: Option<String>,
     friends_available: bool,
     offline_unconfirmed: bool,
     region: Option<String>,
-    closed: bool,
-    can_reconnect: bool,
+    end: Option<End>,
     warning: Option<&'static str>,
     profile: Option<Selection>,
 }
@@ -53,9 +66,31 @@ struct Accepted {
     trust: Option<(String, i64)>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct Failure {
+    end: End,
+    warning: &'static str,
+}
+
+impl Failure {
+    fn new(error: &LoginError, warning: &'static str) -> Self {
+        let end = match error {
+            LoginError::Request(_) | LoginError::InvalidResponse(_) | LoginError::Socket(_) => {
+                End::Interrupted
+            }
+            LoginError::Rejected { reason, .. } if reason == DECLINED => End::Ended,
+            _ => End::Refused,
+        };
+        Self { end, warning }
+    }
+}
+
+// The engine's name for every refusal it doesn't recognize.
+const DECLINED: &str = "rejected";
+
 enum LoginStep {
     Challenge(Sender<String>),
-    Finished(Result<Accepted, &'static str>),
+    Finished(Result<Accepted, Failure>),
 }
 
 fn ask_for_code(steps: &Sender<LoginStep>) -> Result<String, LoginError> {
@@ -74,6 +109,7 @@ struct Returning {
 
 pub(super) struct Session {
     pub(super) connection: Connection,
+    /// Whose chats the store holds.
     avatar: Option<Uuid>,
     service: &'static str,
     deferred: Option<Vec<Event>>,
@@ -145,6 +181,14 @@ fn now() -> i64 {
         .as_secs() as i64
 }
 
+// Each service keeps separate history files under these names.
+#[cfg(feature = "preview")]
+const LOCAL: &str = "proof";
+#[cfg(feature = "preview")]
+const LOCAL_HTTPS: &str = "proofTLS";
+#[cfg(feature = "ios-login")]
+const SECOND_LIFE: &str = "secondLife";
+
 enum Service {
     #[cfg(feature = "preview")]
     Local { https: bool, remembered: String },
@@ -158,7 +202,7 @@ impl Service {
         client: &Client,
         credentials: Credentials,
         steps: &Sender<LoginStep>,
-    ) -> Result<Accepted, &'static str> {
+    ) -> Result<Accepted, Failure> {
         let prompt = || ask_for_code(steps);
         let login = match self {
             #[cfg(feature = "ios-login")]
@@ -177,18 +221,26 @@ impl Service {
                             new_trust: None,
                         })
                 };
-                result.map_err(|error| match error {
-                    LoginError::Rejected { .. } if https => {
-                        "Local login refused. Check your login details."
-                    }
-                    LoginError::Rejected { .. } => {
-                        "Local login refused. Check your name and password."
-                    }
-                    LoginError::MfaRequired if https => "Another code was requested. Log in again.",
-                    LoginError::Request(_) if https => {
-                        "Couldn’t connect. Check the local server and its certificate."
-                    }
-                    _ => "Couldn’t connect to the local simulator.",
+                result.map_err(|error| {
+                    let warning = match &error {
+                        LoginError::Rejected { reason, .. } if reason == DECLINED => {
+                            "The local simulator isn’t accepting this login right now. Try again soon."
+                        }
+                        LoginError::Rejected { .. } if https => {
+                            "Local login refused. Check your login details."
+                        }
+                        LoginError::Rejected { .. } => {
+                            "Local login refused. Check your name and password."
+                        }
+                        LoginError::MfaRequired if https => {
+                            "Another code was requested. Log in again."
+                        }
+                        LoginError::Request(_) if https => {
+                            "Couldn’t connect. Check the local server and its certificate."
+                        }
+                        _ => "Couldn’t connect to the local simulator.",
+                    };
+                    Failure::new(&error, warning)
                 })?
             }
         };
@@ -200,20 +252,24 @@ impl Service {
 }
 
 #[cfg(feature = "ios-login")]
-fn second_life_error(error: LoginError) -> &'static str {
-    match error {
+fn second_life_error(error: LoginError) -> Failure {
+    let warning = match &error {
         LoginError::Rejected { reason, .. } if reason == "tos" => {
             "Review the Second Life terms in the official viewer before logging in."
         }
         LoginError::Rejected { reason, .. } if reason == "critical" => {
             "Review the Second Life notice in the official viewer before logging in."
         }
+        LoginError::Rejected { reason, .. } if reason == DECLINED => {
+            "Second Life isn’t accepting this login right now. Try again soon."
+        }
         LoginError::Rejected { .. } => "Second Life refused login. Check your login details.",
         LoginError::MfaRequired | LoginError::InvalidCode => {
             "Couldn’t verify the code. Log in again."
         }
         _ => "Couldn’t connect to Second Life.",
-    }
+    };
+    Failure::new(&error, warning)
 }
 
 impl Session {
@@ -223,15 +279,11 @@ impl Session {
         let client = std::sync::Arc::new(client);
         let namespace = match service {
             #[cfg(feature = "preview")]
-            Service::Local { https, .. } => {
-                if https {
-                    "proofTLS"
-                } else {
-                    "proof"
-                }
-            }
+            Service::Local { https: true, .. } => LOCAL_HTTPS,
+            #[cfg(feature = "preview")]
+            Service::Local { https: false, .. } => LOCAL,
             #[cfg(feature = "ios-login")]
-            Service::SecondLife { .. } => "secondLife",
+            Service::SecondLife { .. } => SECOND_LIFE,
         };
         let worker = client.clone();
         std::thread::spawn(move || {
@@ -239,13 +291,21 @@ impl Session {
             let _ = send.send(LoginStep::Finished(result));
         });
         Self {
+            deferred: Some(Vec::new()),
+            login: Some(login),
+            ..Self::new(client, events, namespace)
+        }
+    }
+
+    fn new(client: std::sync::Arc<Client>, events: Receiver<Event>, service: &'static str) -> Self {
+        Self {
             client,
             avatar: None,
-            service: namespace,
-            deferred: Some(Vec::new()),
+            service,
+            deferred: None,
             interrupted: Vec::new(),
             returning: None,
-            login: Some(login),
+            login: None,
             reply: None,
             trust: None,
             cancelled: false,
@@ -259,7 +319,8 @@ impl Session {
     }
 
     pub(super) fn typing(&mut self, chat: Option<&Conversation>) {
-        let next = chat.and_then(target);
+        let online = self.connection.region.is_some() && !self.inbox_pending;
+        let next = chat.filter(|_| online).and_then(target);
         if self.typing == next {
             return;
         }
@@ -284,7 +345,10 @@ impl Session {
                     return true;
                 }
                 Ok(LoginStep::Finished(result)) => result,
-                _ => Err("Login ended unexpectedly."),
+                _ => Err(Failure {
+                    end: End::Interrupted,
+                    warning: "Login ended unexpectedly.",
+                }),
             };
             self.login = None;
             match result {
@@ -292,20 +356,15 @@ impl Session {
                     if !self.cancelled {
                         self.trust = trust;
                     }
-                    self.avatar = Some(id);
-                    if let Some(previous) = self.returning.take_if(|previous| previous.owner == id)
-                    {
-                        *chats = previous.chats;
-                        self.interrupted = previous.interrupted;
-                    }
+                    self.show(id, chats);
                     // Logout can precede the worker starting its login.
                     if self.cancelled {
                         self.client.log_out();
                     }
                 }
-                Err(warning) => {
+                Err(Failure { end, warning }) => {
                     self.connection = Connection {
-                        closed: true,
+                        end: Some(end),
                         warning: Some(warning),
                         ..Connection::default()
                     };
@@ -316,6 +375,23 @@ impl Session {
         self.events(chats, Vec::new())
     }
 
+    /// The service confirmed this avatar. Never leave another's chats in view.
+    fn show(&mut self, id: Uuid, chats: &mut Conversations) {
+        if self.avatar == Some(id) {
+            return;
+        }
+        let hidden = self.avatar.replace(id).map(|owner| Returning {
+            owner,
+            chats: std::mem::take(chats),
+            interrupted: std::mem::take(&mut self.interrupted),
+        });
+        self.returning = self.returning.take().or(hidden);
+        if let Some(previous) = self.returning.take_if(|previous| previous.owner == id) {
+            *chats = previous.chats;
+            self.interrupted = previous.interrupted;
+        }
+    }
+
     fn events(&mut self, chats: &mut Conversations, deferred: Vec<Event>) -> bool {
         let mut changed = false;
         for event in deferred.into_iter().chain(self.events.try_iter()) {
@@ -324,6 +400,7 @@ impl Session {
                 Event::Active { .. } if self.cancelled => continue,
                 Event::Active { region } => {
                     self.connection.region = Some(region);
+                    self.connection.avatar = self.avatar.map(|id| id.to_string());
                     self.inbox_pending = true;
                 }
                 Event::Friends(entries) => {
@@ -423,9 +500,12 @@ impl Session {
                     }
                     chats.disconnected();
                     self.typing = None;
-                    let can_reconnect = self.connection.region.is_some()
-                        && !self.cancelled
-                        && matches!(reason, CloseReason::TimedOut | CloseReason::Unreachable);
+                    let end = match reason {
+                        CloseReason::TimedOut | CloseReason::Unreachable if !self.cancelled => {
+                            End::Interrupted
+                        }
+                        _ => End::Ended,
+                    };
                     let warning = match reason {
                         CloseReason::LoggedOut => None,
                         CloseReason::LogoutUnconfirmed => {
@@ -438,8 +518,7 @@ impl Session {
                         }
                     };
                     self.connection = Connection {
-                        closed: true,
-                        can_reconnect,
+                        end: Some(end),
                         warning,
                         offline_unconfirmed: self.connection.offline_unconfirmed,
                         ..Connection::default()
@@ -460,6 +539,7 @@ pub(super) unsafe extern "C" fn vesper_login(
     password: *const c_char,
     https: bool,
     remembered: *const c_char,
+    reconnect: bool,
 ) -> bool {
     // SAFETY: Swift lends both null-terminated strings until this call returns.
     let (username, password) = unsafe { (CStr::from_ptr(username), CStr::from_ptr(password)) };
@@ -475,6 +555,7 @@ pub(super) unsafe extern "C" fn vesper_login(
             https,
             remembered: remembered.into(),
         },
+        reconnect,
     )
 }
 
@@ -487,6 +568,7 @@ pub(super) unsafe extern "C" fn vesper_login_ios(
     password: *const c_char,
     id0: *const [u8; 16],
     remembered: *const c_char,
+    reconnect: bool,
 ) -> bool {
     // SAFETY: Swift lends two null-terminated strings and 16 bytes until this call returns.
     let (username, password, id0) =
@@ -503,6 +585,7 @@ pub(super) unsafe extern "C" fn vesper_login_ios(
             id0,
             remembered: remembered.into(),
         },
+        reconnect,
     )
 }
 
@@ -552,8 +635,18 @@ fn account_name(username: &str) -> Option<(&str, &str)> {
     (valid(first) && valid(last)).then_some((first, last))
 }
 
-fn begin(store: &mut Store, username: &CStr, password: &CStr, service: Service) -> bool {
-    if store.session.as_ref().is_some_and(|s| !s.connection.closed) {
+fn begin(
+    store: &mut Store,
+    username: &CStr,
+    password: &CStr,
+    service: Service,
+    reconnect: bool,
+) -> bool {
+    if store
+        .session
+        .as_ref()
+        .is_some_and(|s| s.connection.end.is_none())
+    {
         return false;
     }
     let (Ok(username), Ok(password)) = (username.to_str(), password.to_str()) else {
@@ -573,12 +666,21 @@ fn begin(store: &mut Store, username: &CStr, password: &CStr, service: Service) 
         },
         service,
     );
-    replace_session(store, session);
+    replace_session(store, session, reconnect);
     true
 }
 
-fn replace_session(store: &mut Store, mut session: Session) {
+/// Reconnecting with the login saved for these chats keeps them in view.
+/// Any other login hides them until the service confirms the avatar.
+fn replace_session(store: &mut Store, mut session: Session, reconnect: bool) {
     if let Some(previous) = store.session.take() {
+        if reconnect && session.service == previous.service {
+            session.avatar = previous.avatar;
+            session.interrupted = previous.interrupted;
+            session.returning = previous.returning;
+            store.session = Some(session);
+            return;
+        }
         let history = std::mem::take(&mut store.chats);
         if session.service == previous.service {
             session.returning = previous.returning.or_else(|| {
@@ -591,6 +693,60 @@ fn replace_session(store: &mut Store, mut session: Session) {
         }
     }
     store.session = Some(session);
+}
+
+/// Open the chats of the avatar this saved login last reached, before any connection.
+fn resume(
+    store: &mut Store,
+    service: &'static str,
+    directory: *const c_char,
+    avatar: *const c_char,
+) -> bool {
+    // SAFETY: Swift lends both null-terminated strings until this call returns.
+    #[expect(unsafe_code)]
+    let (directory, avatar) = unsafe { (CStr::from_ptr(directory), CStr::from_ptr(avatar)) };
+    let (Ok(directory), Some(owner)) = (
+        directory.to_str(),
+        avatar.to_str().ok().and_then(|id| Uuid::parse_str(id).ok()),
+    ) else {
+        return false;
+    };
+    let mut chats = Conversations::default();
+    chats.restore(std::path::Path::new(directory), service, owner);
+    if store.session.is_some() || chats.snapshot().history_warning.is_some() {
+        return false;
+    }
+    let (client, events) = Client::new();
+    let mut session = Session::new(client.into(), events, service);
+    session.avatar = Some(owner);
+    session.connection.end = Some(End::Interrupted);
+    store.chats = chats;
+    store.session = Some(session);
+    true
+}
+
+#[cfg(feature = "preview")]
+#[expect(unsafe_code)]
+#[unsafe(no_mangle)]
+pub(super) unsafe extern "C" fn vesper_resume(
+    store: &mut Store,
+    directory: *const c_char,
+    avatar: *const c_char,
+    https: bool,
+) -> bool {
+    let service = if https { LOCAL_HTTPS } else { LOCAL };
+    resume(store, service, directory, avatar)
+}
+
+#[cfg(feature = "ios-login")]
+#[expect(unsafe_code)]
+#[unsafe(no_mangle)]
+pub(super) unsafe extern "C" fn vesper_resume_ios(
+    store: &mut Store,
+    directory: *const c_char,
+    avatar: *const c_char,
+) -> bool {
+    resume(store, SECOND_LIFE, directory, avatar)
 }
 
 #[expect(unsafe_code)]
@@ -657,6 +813,7 @@ extern "C" fn vesper_clear_history(store: &mut Store) {
         && session.avatar.is_some()
     {
         session.poll(&mut store.chats);
+        session.interrupted.clear();
         store.chats.clear_history();
     }
 }
@@ -750,6 +907,20 @@ pub(super) extern "C" fn vesper_logout(store: &mut Store) {
 
 #[expect(unsafe_code)]
 #[unsafe(no_mangle)]
+pub(super) extern "C" fn vesper_sign_out(store: &mut Store) {
+    store.chats.end_session();
+    if let Some(Session {
+        returning: Some(hidden),
+        ..
+    }) = &mut store.session
+    {
+        hidden.chats.end_session();
+    }
+    vesper_logout(store);
+}
+
+#[expect(unsafe_code)]
+#[unsafe(no_mangle)]
 pub(super) extern "C" fn vesper_profile(store: &mut Store, message: u64) {
     let Some(session) = &mut store.session else {
         return;
@@ -772,24 +943,7 @@ pub(super) extern "C" fn vesper_profile(store: &mut Store, message: u64) {
 
 #[cfg(test)]
 fn test_session(events: Receiver<Event>) -> Session {
-    Session {
-        connection: Connection::default(),
-        client: Client::new().0.into(),
-        avatar: None,
-        service: "proof",
-        deferred: None,
-        interrupted: Vec::new(),
-        returning: None,
-        login: None,
-        reply: None,
-        trust: None,
-        cancelled: false,
-        inbox_pending: false,
-        events,
-        pending: HashMap::new(),
-        pictures: pictures::Pictures::default(),
-        typing: None,
-    }
+    Session::new(Client::new().0.into(), events, "proof")
 }
 
 #[cfg(test)]
@@ -860,12 +1014,31 @@ mod login_tests {
                 message: "untrusted content".into(),
             })
         };
-        assert!(rejected("tos").contains("terms"));
-        assert!(rejected("critical").contains("notice"));
-        assert_eq!(
-            rejected("untrusted content"),
-            "Second Life refused login. Check your login details."
-        );
+        for (reason, end, warning) in [
+            ("tos", End::Refused, "terms"),
+            ("critical", End::Refused, "notice"),
+            ("key", End::Refused, "Check your login details"),
+            ("rejected", End::Ended, "Try again soon"),
+        ] {
+            let failure = rejected(reason);
+            assert_eq!(failure.end, end);
+            assert!(failure.warning.contains(warning));
+        }
+        for error in [
+            LoginError::Request("untrusted content".into()),
+            LoginError::InvalidResponse("not XML"),
+        ] {
+            assert_eq!(
+                second_life_error(error),
+                Failure {
+                    end: End::Interrupted,
+                    warning: "Couldn’t connect to Second Life."
+                }
+            );
+        }
+        for error in [LoginError::MfaRequired, LoginError::InvalidCode] {
+            assert_eq!(second_life_error(error).end, End::Refused);
+        }
     }
 
     #[cfg(all(feature = "ios-login", target_os = "linux"))]
@@ -879,6 +1052,7 @@ mod login_tests {
                 c"synthetic".as_ptr(),
                 &[1; 16],
                 c"".as_ptr(),
+                false,
             )
         };
         assert!(!login(&mut store, c"Ada..Resident"));
@@ -891,7 +1065,7 @@ mod login_tests {
             std::thread::yield_now();
         }
         let session = store.session.unwrap();
-        assert!(session.connection.closed);
+        assert!(session.connection.end.is_some());
         assert_eq!(
             session.connection.warning,
             Some("Couldn’t connect to Second Life.")
@@ -1037,7 +1211,7 @@ fn only_a_committed_account_switch_discards_the_previous_chat() {
             let (events, receiver) = channel();
             let mut session = test_session(receiver);
             session.login = Some(login);
-            replace_session(&mut store, session);
+            replace_session(&mut store, session, false);
             if id == other && matches!(action, Switch::CancelEarly) {
                 vesper_logout(&mut store);
             }
@@ -1071,30 +1245,187 @@ fn only_a_committed_account_switch_discards_the_previous_chat() {
 }
 
 #[test]
-fn only_transport_loss_after_entry_allows_reconnect() {
-    for (reason, entered, reconnect) in [
-        (CloseReason::TimedOut, false, false),
-        (CloseReason::Unreachable, false, false),
-        (CloseReason::TimedOut, true, true),
-        (CloseReason::Unreachable, true, true),
-        (CloseReason::Kicked("test".into()), true, false),
-        (CloseReason::ClosedBySimulator, true, false),
-        (CloseReason::LoggedOut, true, false),
-        (CloseReason::LogoutUnconfirmed, true, false),
+fn only_transport_loss_can_recover_without_the_person() {
+    for (reason, cancel, end) in [
+        (CloseReason::TimedOut, false, End::Interrupted),
+        (CloseReason::Unreachable, false, End::Interrupted),
+        (CloseReason::TimedOut, true, End::Ended),
+        (CloseReason::Kicked("test".into()), false, End::Ended),
+        (CloseReason::ClosedBySimulator, false, End::Ended),
+        (CloseReason::LoggedOut, false, End::Ended),
+        (CloseReason::LogoutUnconfirmed, false, End::Ended),
     ] {
         let (sender, events) = channel();
         let mut session = test_session(events);
-        if entered {
-            sender
-                .send(Event::Active {
-                    region: "Test".into(),
-                })
-                .unwrap();
-        }
+        session.cancelled = cancel;
         sender.send(Event::Closed(reason)).unwrap();
         assert!(session.poll(&mut Conversations::default()));
-        assert!(session.connection.closed);
-        assert_eq!(session.connection.can_reconnect, reconnect);
+        assert_eq!(session.connection.end, Some(end));
+    }
+}
+
+#[cfg(test)]
+mod reconnect_tests {
+    #![allow(unsafe_code)]
+
+    use super::*;
+
+    const ADA: Uuid = Uuid::from_u128(1);
+    const BEN: Uuid = Uuid::from_u128(2);
+
+    struct Folder(std::path::PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Self {
+            let path = std::env::temp_dir().join(format!("vesper-{name}-{}", std::process::id()));
+            std::fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+
+        fn resume(&self, owner: Uuid) -> Option<Store> {
+            let text = |s: &str| std::ffi::CString::new(s).unwrap();
+            let (directory, avatar) = (text(self.0.to_str().unwrap()), text(&owner.to_string()));
+            let mut store = Store::default();
+            unsafe { vesper_resume(&mut store, directory.as_ptr(), avatar.as_ptr(), false) }
+                .then_some(store)
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    struct Attempt {
+        steps: Sender<LoginStep>,
+        events: Sender<Event>,
+    }
+
+    impl Attempt {
+        fn start(store: &mut Store, reconnect: bool) -> Self {
+            let (events, receiver) = channel();
+            let (steps, login) = channel();
+            let mut session = test_session(receiver);
+            session.login = Some(login);
+            session.deferred = Some(Vec::new());
+            replace_session(store, session, reconnect);
+            Self { steps, events }
+        }
+
+        fn accept(&self, store: &mut Store, id: Uuid) {
+            self.steps
+                .send(LoginStep::Finished(Ok(Accepted { id, trust: None })))
+                .unwrap();
+            self.events
+                .send(Event::Active {
+                    region: "test".into(),
+                })
+                .unwrap();
+            vesper_poll(store);
+        }
+
+        fn fail(&self, store: &mut Store, end: End) {
+            let warning = "synthetic";
+            self.steps
+                .send(LoginStep::Finished(Err(Failure { end, warning })))
+                .unwrap();
+            vesper_poll(store);
+        }
+    }
+
+    fn draft(store: &Store) -> Option<&str> {
+        store.chats.active().map(|chat| chat.draft.as_str())
+    }
+
+    fn interrupted(folder: &Folder) -> Store {
+        let mut store = Store::default();
+        let attempt = Attempt::start(&mut store, false);
+        attempt.accept(&mut store, ADA);
+        let session = store.session.as_ref().unwrap();
+        assert_eq!(session.connection.avatar, Some(ADA.to_string()));
+        start_inbox(&mut store, &folder.0);
+        store.chats.open(None);
+        store.chats.edit("unsent".into());
+        attempt
+            .events
+            .send(Event::Closed(CloseReason::TimedOut))
+            .unwrap();
+        vesper_poll(&mut store);
+        store
+    }
+
+    #[test]
+    fn chats_stay_open_and_editable_from_a_cold_start_to_the_next_connection() {
+        let folder = Folder::new("resume");
+        drop(interrupted(&folder));
+        let mut store = folder.resume(ADA).unwrap();
+        assert_eq!(draft(&store), Some("unsent"));
+        for end in [End::Interrupted, End::Refused, End::Interrupted] {
+            let attempt = Attempt::start(&mut store, true);
+            let state = &store.session.as_ref().unwrap().connection;
+            assert!(state.end.is_none() && state.region.is_none());
+            attempt.fail(&mut store, end);
+            assert_eq!(store.session.as_ref().unwrap().connection.end, Some(end));
+            assert_eq!(draft(&store), Some("unsent"));
+        }
+        let attempt = Attempt::start(&mut store, true);
+        store.chats.edit("written while reconnecting".into());
+        vesper_send(&mut store);
+        attempt.accept(&mut store, ADA);
+        vesper_send(&mut store);
+        start_inbox(&mut store, &folder.0);
+        let chat = store.chats.active().unwrap();
+        assert_eq!(chat.draft, "written while reconnecting");
+        assert!(chat.messages.is_empty());
+        drop(store);
+        assert_eq!(
+            draft(&folder.resume(ADA).unwrap()),
+            Some("written while reconnecting")
+        );
+    }
+
+    #[test]
+    fn another_avatar_never_sees_the_resumed_chats() {
+        let folder = Folder::new("other");
+        drop(interrupted(&folder));
+        assert!(folder.resume(BEN).unwrap().chats.active().is_none());
+        for reconnect in [true, false] {
+            let mut store = folder.resume(ADA).unwrap();
+            let attempt = Attempt::start(&mut store, reconnect);
+            assert_eq!(draft(&store).is_some(), reconnect);
+            attempt.accept(&mut store, BEN);
+            assert!(store.chats.active().is_none());
+            vesper_logout(&mut store);
+            attempt
+                .events
+                .send(Event::Closed(CloseReason::LoggedOut))
+                .unwrap();
+            vesper_poll(&mut store);
+            Attempt::start(&mut store, false).accept(&mut store, ADA);
+            assert_eq!(draft(&store), Some("unsent"));
+        }
+        let hidden = Folder::new("missing").0.join("missing");
+        let mut store = Store::default();
+        let path = std::ffi::CString::new(hidden.to_str().unwrap()).unwrap();
+        let avatar = std::ffi::CString::new(ADA.to_string()).unwrap();
+        assert!(!unsafe { vesper_resume(&mut store, path.as_ptr(), avatar.as_ptr(), false) });
+        assert!(store.session.is_none());
+    }
+
+    #[test]
+    fn sign_out_ends_the_interrupted_session_even_while_its_chats_are_hidden() {
+        for hidden in [false, true] {
+            let folder = Folder::new(if hidden { "hidden" } else { "shown" });
+            let mut store = interrupted(&folder);
+            if hidden {
+                Attempt::start(&mut store, false).fail(&mut store, End::Refused);
+                assert_eq!(draft(&store), None);
+            }
+            vesper_sign_out(&mut store);
+            drop(store);
+            assert_eq!(draft(&folder.resume(ADA).unwrap()), None);
+        }
     }
 }
 
@@ -1117,7 +1448,7 @@ fn logout_snapshot_warns_when_the_region_did_not_confirm() {
         sender.send(Event::Closed(reason)).unwrap();
         assert!(session.poll(&mut Conversations::default()));
         let state = serde_json::to_value(&session.connection).unwrap();
-        assert_eq!(state["closed"], true);
+        assert_eq!(state["end"], "ended");
         assert!(state["region"].is_null());
         assert_eq!(state["warning"], serde_json::json!(warning));
     }
@@ -1235,7 +1566,7 @@ mod inbox_tests {
             let mut session = test_session(events);
             session.login = Some(login);
             session.deferred = Some(Vec::new());
-            replace_session(&mut store, session);
+            replace_session(&mut store, session, false);
             steps
                 .send(LoginStep::Finished(Ok(Accepted {
                     id: owner,

@@ -137,6 +137,197 @@ final class CoveTests: XCTestCase {
     }
 
     @MainActor
+    func testInterruptedChatsReopenOffline() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment["COVE_SAMPLE"] = "offline"
+        app.launchEnvironment["COVE_SAMPLE_HISTORY"] = UUID().uuidString.lowercased()
+        app.launch()
+        let composer = app.descendants(matching: .any)["composer"]
+        let send = app.buttons["Send"]
+        let newest = app.staticTexts["Harbor log 120"]
+        let recent = app.buttons["recent-00000000-0000-4000-8000-000000000100"]
+        // Each visible line with its distance above the composer.
+        func linesInView(_ log: String = "Harbor log") -> [(label: String, above: CGFloat)] {
+            let lines = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", log))
+            return lines.allElementsBoundByIndex.filter(\.isHittable)
+                .map { ($0.label, composer.frame.minY - $0.frame.maxY) }.sorted { $0.above < $1.above }
+        }
+        func lastInView(_ log: String = "Harbor log") throws -> String {
+            try XCTUnwrap(linesInView(log).first { $0.above > 20 }).label
+        }
+        func relaunch() {
+            app.terminate()
+            app.launch()
+        }
+        XCTAssertTrue(recent.waitForExistence(timeout: 10))
+        recent.tap()
+        XCTAssertTrue(newest.waitForExistence(timeout: 5))
+        XCTAssertTrue(newest.isHittable)
+        capture("history-newest")
+        relaunch()
+        XCTAssertTrue(newest.waitForExistence(timeout: 10))
+        XCTAssertTrue(newest.isHittable)
+
+        composer.tap()
+        composer.typeText("Reading back")
+        for _ in 0..<3 { app.scrollViews.firstMatch.swipeDown() }
+        let before = linesInView()
+        XCTAssertFalse(before.contains { $0.label == "Harbor log 120" })
+        capture("history-reading")
+        relaunch()
+        XCTAssertTrue(composer.waitForExistence(timeout: 10))
+        XCTAssertEqual(composer.value as? String, "Reading back")
+        XCTAssertFalse(send.isEnabled)
+        capture("history-reading-reopened")
+        // Reopening lines up the nearest message, so nothing moves more than half a row.
+        let line = try lastInView()
+        let above = try XCTUnwrap(before.first { $0.label == line }).above
+        XCTAssertEqual(composer.frame.minY - app.staticTexts[line].frame.maxY, above, accuracy: 28)
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == %@", line)).count, 1)
+
+        // Nearby was left 640 messages back.
+        let old = app.staticTexts["Tide log 60"]
+        app.buttons["Nearby"].tap()
+        XCTAssertTrue(old.waitForExistence(timeout: 10))
+        composer.tap()
+        composer.typeText("Unsent nearby")
+        relaunch()
+        XCTAssertTrue(old.waitForExistence(timeout: 10))
+        XCTAssertEqual(try lastInView("Tide log"), "Tide log 60")
+        XCTAssertEqual(composer.value as? String, "Unsent nearby")
+        capture("nearby-reopened")
+        app.buttons["Chats"].tap()
+        XCTAssertTrue(recent.waitForExistence(timeout: 5))
+        relaunch()
+        XCTAssertTrue(recent.waitForExistence(timeout: 10))
+        XCTAssertFalse(composer.exists)
+        capture("chats-reopened")
+        recent.tap()
+        XCTAssertEqual(composer.value as? String, "Reading back")
+        XCTAssertEqual(try lastInView(), line)
+        composer.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(try lastInView(), line)
+        capture("history-reading-keyboard")
+
+        app.launchEnvironment["COVE_SAMPLE"] = "populated"
+        relaunch()
+        XCTAssertTrue(composer.waitForExistence(timeout: 10))
+        XCTAssertEqual(try lastInView(), line)
+        send.tap()
+        let sent = app.staticTexts["You, Reading back"]
+        assertNewestInView([sent, app.staticTexts["Aye, Reading back"]])
+        composer.tap()
+        composer.typeText("Newest stays in view")
+        assertNewestInView([sent, app.staticTexts["Aye, Reading back"]])
+        capture("history-sent")
+        relaunch()
+        assertNewestInView([sent, app.staticTexts["Aye, Reading back"]])
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == 'You, Reading back'")).count, 1)
+    }
+
+    @MainActor
+    func testNewestStaysInView() {
+        let app = XCUIApplication()
+        app.launchEnvironment["COVE_SAMPLE"] = "empty"
+        app.launchEnvironment["COVE_SAMPLE_HISTORY"] = UUID().uuidString.lowercased()
+        app.launch()
+        let composer = app.descendants(matching: .any)["composer"]
+        func exchange(_ text: String) {
+            composer.tap()
+            composer.typeText(text)
+            app.buttons["Send"].tap()
+            assertNewestInView([app.staticTexts["You, " + text], app.staticTexts["Aye, " + text]])
+        }
+        app.buttons["Nearby"].tap()
+        XCTAssertTrue(app.staticTexts["No messages yet"].waitForExistence(timeout: 10))
+        exchange("At once")
+        let retry = app.buttons["Retry"]
+        for count in 1...2 {
+            composer.tap()
+            composer.typeText("No answer")
+            app.buttons["Send"].tap()
+            XCTAssertTrue(retry.waitForExistence(timeout: 5))
+            XCTAssertTrue(retry.waitForNonExistence(timeout: 5))
+            assertNewestInView([app.staticTexts.matching(identifier: "You, No answer").element(boundBy: count - 1)])
+        }
+        capture("retry-gone")
+        for text in ["One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight"] { exchange(text) }
+        capture("nearby-answered")
+
+        app.terminate()
+        app.launchEnvironment["COVE_SAMPLE"] = "populated"
+        app.launchEnvironment["COVE_SAMPLE_HISTORY"] = UUID().uuidString.lowercased()
+        app.launch()
+        app.buttons["recent-00000000-0000-4000-8000-000000000100"].tap()
+        assertNewestInView([app.staticTexts["Harbor log 120"]])
+        exchange("Nine")
+        app.scrollViews.firstMatch.swipeDown()
+        app.scrollViews.firstMatch.swipeDown()
+        XCTAssertFalse(app.staticTexts["You, Nine"].isHittable)
+        composer.tap()
+        composer.typeText("Ten")
+        app.buttons["Send"].tap()
+        assertNewestInView([app.staticTexts["You, Ten"], app.staticTexts["Aye, Ten"]])
+        capture("im-answered")
+
+        // An answer that arrives while reading back must not move the reader.
+        composer.tap()
+        composer.typeText("Answer later")
+        app.buttons["Send"].tap()
+        XCTAssertTrue(app.staticTexts["You, Answer later"].waitForExistence(timeout: 5))
+        for _ in 0..<2 { app.scrollViews.firstMatch.swipeDown() }
+        let line = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Harbor log'"))
+            .allElementsBoundByIndex.first(where: \.isHittable)
+        guard let label = line?.label else { return XCTFail("Expected an older message in view") }
+        let place = app.staticTexts[label].frame
+        Thread.sleep(forTimeInterval: 10)
+        XCTAssertEqual(app.staticTexts[label].frame, place)
+        capture("im-reading-undisturbed")
+        for _ in 0..<4 { app.scrollViews.firstMatch.swipeUp() }
+        assertNewestInView([app.staticTexts["Aye, Answer later"]])
+    }
+
+    @MainActor
+    func testEarlierMessagesKeepThePlace() {
+        let app = XCUIApplication()
+        app.launchEnvironment["COVE_SAMPLE"] = "offline"
+        app.launchEnvironment["COVE_SAMPLE_HISTORY"] = UUID().uuidString.lowercased()
+        app.launch()
+        let recent = app.buttons["recent-00000000-0000-4000-8000-000000000100"]
+        XCTAssertTrue(recent.waitForExistence(timeout: 10))
+        // Only a restart leaves earlier messages to load.
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(recent.waitForExistence(timeout: 10))
+        recent.tap()
+        let earlier = app.buttons["Earlier messages"]
+        for _ in 0..<12 where !(earlier.exists && earlier.isHittable) { app.scrollViews.firstMatch.swipeDown() }
+        let oldest = app.staticTexts["Harbor log 70"]
+        XCTAssertTrue(oldest.isHittable)
+        earlier.tap()
+        Thread.sleep(forTimeInterval: 0.7)
+        capture("earlier")
+        XCTAssertTrue(oldest.isHittable)
+        app.scrollViews.firstMatch.swipeDown()
+        XCTAssertTrue(app.staticTexts["Harbor log 69"].waitForExistence(timeout: 5))
+    }
+
+    /// The last message must sit right above the composer.
+    @MainActor
+    private func assertNewestInView(_ newest: [XCUIElement], line: UInt = #line) {
+        let app = XCUIApplication()
+        for message in newest {
+            XCTAssertTrue(message.waitForExistence(timeout: 10), line: line)
+        }
+        Thread.sleep(forTimeInterval: 0.7)
+        for message in newest { XCTAssertTrue(message.isHittable, line: line) }
+        let gap = app.descendants(matching: .any)["composer"].frame.minY - newest[newest.count - 1].frame.maxY
+        XCTAssertGreaterThan(gap, 20, line: line)
+        XCTAssertLessThan(gap, 50, line: line)
+    }
+
+    @MainActor
     func testUnavailableChats() {
         let app = XCUIApplication()
         app.launchEnvironment["COVE_SAMPLE"] = "unavailable"

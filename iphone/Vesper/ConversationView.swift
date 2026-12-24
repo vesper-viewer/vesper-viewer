@@ -9,27 +9,190 @@ extension Message {
     }
 }
 
+/// Reports the scroll view's own position. SwiftUI's geometry can miss its last move.
+private struct ScrollWatch: UIViewRepresentable {
+    let probe: Probe
+    let moved: @MainActor (UIScrollView) -> Void
+
+    func makeUIView(context: Context) -> Probe { probe }
+
+    func updateUIView(_ probe: Probe, context: Context) {
+        probe.moved = moved
+        probe.report()
+    }
+
+    final class Probe: UIView {
+        var moved: (@MainActor (UIScrollView) -> Void)?
+        private weak var scroll: UIScrollView?
+        private var watches = [NSKeyValueObservation]()
+        private var reporting = false
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            var view = superview
+            while let next = view, !(next is UIScrollView) { view = next.superview }
+            scroll = view as? UIScrollView
+            let changed: @Sendable () -> Void = { [weak self] in MainActor.assumeIsolated { self?.report() } }
+            watches = scroll.map {
+                [$0.observe(\.contentOffset) { _, _ in changed() }, $0.observe(\.contentSize) { _, _ in changed() },
+                 $0.observe(\.bounds) { _, _ in changed() }]
+            } ?? []
+            report()
+        }
+
+        /// Report once after each round of changes.
+        func report() {
+            guard !reporting else { return }
+            reporting = true
+            DispatchQueue.main.async { [weak self] in
+                self?.reporting = false
+                if let self, let scroll { moved?(scroll) }
+            }
+        }
+    }
+}
+
 struct ConversationView: View {
     let conversation: Conversation
     let chats: Chats
+    let online: Bool
     let send: () -> Void
     @State private var selection: Person?
+    @State private var place: Place
+
+    @MainActor
+    private final class Place {
+        lazy var probe = ScrollWatch.Probe()
+        /// Where the visible messages sit in the list.
+        var rows: [UInt64: CGRect] = [:]
+        var following: Bool
+        var restoring: Bool
+        var layout: Layout?
+        var resized = ContinuousClock.now
+        var corrections = 0
+
+        init(reading: UInt64?) {
+            following = reading == nil
+            restoring = reading != nil
+        }
+    }
+
+    private struct Layout: Equatable {
+        let newest: UInt64?
+        let height: CGFloat
+        let visible: CGRect
+
+        var below: CGFloat { height - visible.maxY }
+        var atNewest: Bool { below < 8 }
+    }
+
+    init(conversation: Conversation, chats: Chats, online: Bool, send: @escaping () -> Void) {
+        self.conversation = conversation
+        self.chats = chats
+        self.online = online
+        self.send = send
+        _place = State(initialValue: Place(reading: conversation.reading))
+    }
+
+    /// Tell the reader scrolling apart from messages, typing or the keyboard changing the space around them.
+    private func moved(_ scroll: UIScrollView, _ proxy: ScrollViewProxy) {
+        let newest = conversation.messages.last?.id
+        // The list can count a new row as shorter than it is until the next change.
+        let bottom = newest.flatMap { place.rows[$0]?.maxY } ?? 0
+        let new = Layout(newest: newest, height: max(scroll.contentSize.height, bottom),
+                         visible: CGRect(origin: scroll.contentOffset, size: scroll.bounds.size))
+        let old = place.layout ?? new
+        place.layout = new
+        if place.restoring, let line = conversation.reading {
+            let row = place.rows[line]
+            if let row, abs(row.maxY - new.visible.maxY) < 8 || row.maxY < new.visible.height {
+                place.restoring = false
+            } else {
+                proxy.scrollTo(line, anchor: .bottom)
+            }
+            return
+        }
+        let resized = old.newest != new.newest || old.height != new.height || old.visible.height != new.visible.height
+        if resized {
+            place.resized = .now
+            place.corrections = 0
+        }
+        let dragging = scroll.isTracking || scroll.isDecelerating
+        if old.newest == new.newest, old.visible.height == new.visible.height {
+            if new.atNewest {
+                place.following = true
+            } else if new.visible.minY < old.visible.minY, new.below > old.below,
+                      // SwiftUI also moves the list, but only while the space around it changes.
+                      dragging || .now - place.resized > .milliseconds(300) {
+                place.following = false
+            }
+        }
+        if place.following {
+            chats.read(to: nil)
+            // Never argue with SwiftUI over the same layout for long.
+            if !dragging, !new.atNewest, place.corrections < 3 {
+                place.corrections += 1
+                scroll.contentOffset.y = new.height - new.visible.height
+            }
+        } else if new.visible.height < old.visible.height, let line = conversation.reading {
+            proxy.scrollTo(line, anchor: .bottom)
+        } else if dragging || !resized, new.visible != old.visible {
+            let distance = { (row: CGRect) in abs(row.maxY - new.visible.maxY) }
+            if let line = place.rows.min(by: { distance($0.value) < distance($1.value) })?.key {
+                chats.read(to: line)
+            }
+        }
+    }
 
     var body: some View {
         VStack(spacing: 8) {
-            ScrollView {
-                LazyVStack(spacing: 18) {
-                    if conversation.earlier, chats.snapshot?.historyWarning == nil {
-                        Button("Earlier messages", action: chats.earlier).frame(minHeight: 44)
+            ScrollViewReader { proxy in
+                GeometryReader { area in
+                    ScrollView {
+                        LazyVStack(spacing: 2) {
+                            if conversation.earlier, chats.snapshot?.historyWarning == nil {
+                                Button("Earlier messages", action: chats.earlier)
+                                    .frame(minHeight: 44).padding(.bottom, 16)
+                            }
+                            ForEach(conversation.messages) { message in
+                                Bubble(message: message, nearby: conversation.peer == nil, chats: chats,
+                                       online: online, selection: $selection)
+                                    .padding(.bottom, 16)
+                                    .background {
+                                        GeometryReader { row in
+                                            Color.clear.onChange(of: row.frame(in: .named("list")), initial: true) {
+                                                place.rows[message.id] = $1
+                                                place.probe.report()
+                                            }
+                                        }
+                                    }
+                                    .onDisappear { place.rows[message.id] = nil }
+                            }
+                        }
+                        .padding(.top, 16)
+                        // SwiftUI can misplace content shorter than the view after a scroll.
+                        .frame(minHeight: area.size.height, alignment: .bottom)
+                        .background { ScrollWatch(probe: place.probe) { moved($0, proxy) } }
+                        .coordinateSpace(.named("list"))
                     }
-                    ForEach(conversation.messages) { message in
-                        Bubble(message: message, nearby: conversation.peer == nil, chats: chats, selection: $selection)
+                    .defaultScrollAnchor(.bottom)
+                    .onAppear {
+                        if let line = conversation.reading { proxy.scrollTo(line, anchor: .bottom) }
                     }
+                    .onChange(of: [conversation.reading, conversation.messages.last?.id]) { old, new in
+                        // Sending while reading back returns to the newest message.
+                        if !place.following, new[0] == nil, old[1] != new[1], let newest = new[1] {
+                            place.following = true
+                            proxy.scrollTo(newest, anchor: .bottom)
+                        }
+                    }
+                    .onChange(of: conversation.messages.first?.id) { oldest, _ in
+                        // Earlier messages load above the ones in view.
+                        if let oldest { proxy.scrollTo(oldest, anchor: .top) }
+                    }
+                    .scrollDismissesKeyboard(.interactively)
                 }
-                .padding(.vertical, 16)
             }
-            .defaultScrollAnchor(.bottom)
-            .scrollDismissesKeyboard(.interactively)
             .overlay {
                 if conversation.messages.isEmpty {
                     Text("No messages yet").foregroundStyle(Color.coveSecondary)
@@ -62,9 +225,8 @@ struct ConversationView: View {
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Send")
-                .disabled(conversation.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(!online || conversation.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-            .disabled(chats.snapshot?.connection?.closed == true)
             .overlay(RoundedRectangle(cornerRadius: 24).stroke(.white.opacity(0.2)))
             .padding(.bottom, 5)
         }
@@ -80,6 +242,7 @@ private struct Bubble: View {
     let message: Message
     let nearby: Bool
     let chats: Chats
+    let online: Bool
     @Binding var selection: Person?
 
     @State private var confirmation: UInt64?
@@ -108,7 +271,7 @@ private struct Bubble: View {
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
         }
-        .disabled(chats.snapshot?.connection?.closed != false)
+        .disabled(!online)
         .alert("Send again?", isPresented: Binding(
             get: { confirmation != nil },
             set: { if !$0 { confirmation = nil } }

@@ -117,6 +117,26 @@ unsafe extern "C" fn vesper_edit(store: &mut Store, text: *const u8, len: usize)
     }
 }
 
+#[expect(unsafe_code)]
+#[unsafe(no_mangle)]
+extern "C" fn vesper_reading(store: &mut Store, message: u64) {
+    store.chats.reading((message != 0).then_some(message));
+}
+
+#[cfg(all(feature = "preview", target_abi = "sim"))]
+#[expect(unsafe_code)]
+#[unsafe(no_mangle)]
+extern "C" fn vesper_sample_history(store: &mut Store, now: i64) {
+    crate::preview::populate_history(&mut store.chats, now);
+}
+
+#[cfg(all(feature = "preview", target_abi = "sim"))]
+#[expect(unsafe_code)]
+#[unsafe(no_mangle)]
+extern "C" fn vesper_sample_exchange(store: &mut Store, now: i64, step: u8) {
+    crate::preview::exchange(&mut store.chats, now, step);
+}
+
 #[cfg(all(feature = "preview", target_abi = "sim"))]
 #[expect(unsafe_code)]
 #[unsafe(no_mangle)]
@@ -130,10 +150,8 @@ extern "C" fn vesper_sample(store: &mut Store, now: i64, roster_only: bool) {
 extern "C" fn vesper_preview_reply(store: &mut Store, now: i64) {
     if let Some(active) = store.chats.snapshot().active {
         let nearby = active.peer.is_none();
-        store
-            .chats
-            .record(active.peer.clone(), None, active.draft.clone(), now);
-        store.chats.edit(String::new());
+        let sent = store.chats.accepted(now);
+        store.chats.settle(sent, true);
         if !store.chats.snapshot().friends.is_empty() {
             store.chats.update_friend(vesper_core::Friend {
                 person: Person {

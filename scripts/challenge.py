@@ -184,6 +184,11 @@ class Challenge(http.server.BaseHTTPRequestHandler):
             return
         if remembered != self.server.expected_grant:
             raise ValueError("Unexpected device trust")
+        if not token and self.server.answers in self.server.outages:
+            self.server.outages.remove(self.server.answers)
+            self.server.events.append("unavailable")
+            self.send_error(503)
+            return
         self.server.expected_grant = ""
         if not token:
             if remembered and self.server.answers == 7 and self.server.events.count("reuse") < 2:
@@ -245,6 +250,7 @@ class Server(http.server.ThreadingHTTPServer):
         self.trusted = trusted
         self.connections = self.requests = self.answers = 0
         self.events = []
+        self.outages = {4, 7}
         self.expected_grant = ""
         self.failed = False
 
@@ -315,8 +321,8 @@ def walkthrough(device, directory, password, run_ui, region, check_removals, pee
             else:
                 expected = ["challenge", "challenge", "reject", "challenge", "repeat",
                             "challenge", "accept", "challenge", "accept",
-                            "challenge", "reject", "challenge", "accept",
-                            "challenge", "accept", "reuse", "switch", "reuse",
+                            "unavailable", "challenge", "reject", "challenge", "accept",
+                            "challenge", "accept", "unavailable", "reuse", "switch", "reuse",
                             "challenge", "challenge", "challenge"]
                 assert server.show.is_set() and server.sent == set(pictures) and server.missing
                 assert server.downloaded == set(thumbnails)

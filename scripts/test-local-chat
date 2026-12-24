@@ -183,14 +183,14 @@ def main():
             run("docker", "cp", binary, region + ":/tmp/probe")
             run("docker", "exec", "-i", region, "/tmp/probe", "--ignored", "--exact",
                 f"bridge::tests::{test}", "--nocapture", data=password + "\n")
-        check_removals(region, "Ada", 6 if args.iphone else 4 if args.friends else 2)
-        check_removals(region, "Ben", 4 if args.iphone else 1)
+        check_removals(region, "Ada", 7 if args.iphone else 4 if args.friends else 2)
+        check_removals(region, "Ben", 5 if args.iphone else 1)
         if args.friends or args.iphone:
             records = output("docker", "exec", region, "cat", "/tmp/inbox.log").splitlines()
             ada, ben = ids
             expected = [(ben, 0), (ada, 2)]
             if args.iphone:
-                expected.extend([(ada, 0), (ben, 0)])
+                expected.extend([(ada, 0), (ada, 0), (ben, 0)])
             expected.extend([(ada, 1), (ada, 0)])
             if args.iphone:
                 expected.extend([(ben, 0), (ben, 0)])

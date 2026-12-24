@@ -17,10 +17,14 @@ void vesper_close(VesperStore *store);
 void vesper_nearby(VesperStore *store);
 void vesper_im(VesperStore *store, const char *id, const char *name);
 void vesper_edit(VesperStore *store, const uint8_t *bytes, size_t length);
+// The last message in view, or zero to follow the newest.
+void vesper_reading(VesperStore *store, uint64_t message);
 #if defined(COVE_DEVICE)
-bool vesper_login_ios(VesperStore *store, const char *username, const char *password, const uint8_t id0[16], const char *remembered);
+bool vesper_login_ios(VesperStore *store, const char *username, const char *password, const uint8_t id0[16], const char *remembered, bool reconnect);
+bool vesper_resume_ios(VesperStore *store, const char *directory, const char *avatar);
 #elif defined(COVE_PROOF)
-bool vesper_login(VesperStore *store, const char *username, const char *password, bool https, const char *remembered);
+bool vesper_login(VesperStore *store, const char *username, const char *password, bool https, const char *remembered, bool reconnect);
+bool vesper_resume(VesperStore *store, const char *directory, const char *avatar, bool https);
 #endif
 #if defined(COVE_PROOF) || defined(COVE_DEVICE)
 int64_t vesper_take_trust(VesperStore *store, uint8_t *output, size_t capacity);
@@ -41,6 +45,7 @@ void vesper_profile(VesperStore *store, uint64_t message);
 void vesper_send(VesperStore *store);
 void vesper_retry(VesperStore *store, uint64_t ticket);
 void vesper_logout(VesperStore *store);
+void vesper_sign_out(VesperStore *store);
 #endif
 #ifdef COVE_IDENTITY_TEST
 bool vesper_check_id0(const uint8_t id0[16], const char *expected_hex);
@@ -48,5 +53,7 @@ bool vesper_check_id0(const uint8_t id0[16], const char *expected_hex);
 #ifdef COVE_PROOF
 void vesper_sample(VesperStore *store, int64_t now, bool rosterOnly);
 void vesper_preview_reply(VesperStore *store, int64_t now);
+void vesper_sample_history(VesperStore *store, int64_t now);
+void vesper_sample_exchange(VesperStore *store, int64_t now, uint8_t step);
 #endif
 #pragma clang assume_nonnull end

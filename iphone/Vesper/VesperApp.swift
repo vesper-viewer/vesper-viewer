@@ -40,15 +40,25 @@ struct VesperApp: App {
 #if COVE_PROOF
 private struct SampleChats: View {
     @State private var chats: Chats
+    @State private var exchanges = 0
     let scene: String
 
     init(scene: String) {
         self.scene = scene
-        _chats = State(initialValue: Chats(sample: scene))
+        let history = ProcessInfo.processInfo.environment["COVE_SAMPLE_HISTORY"]
+        _chats = State(initialValue: history.map { Chats(history: $0, empty: scene == "empty") } ?? Chats(sample: scene))
     }
 
     var body: some View {
-        ChatHome(chats: chats, region: scene == "populated" ? "Starling Bay" : nil, send: chats.previewReply)
+        ChatHome(chats: chats, region: scene == "populated" ? "Starling Bay" : nil, online: scene != "offline") {
+            if ProcessInfo.processInfo.environment["COVE_SAMPLE_HISTORY"] != nil {
+                let count = exchanges
+                exchanges += 1
+                Task { await chats.previewExchange(count) }
+            } else {
+                chats.previewReply()
+            }
+        }
     }
 }
 #endif

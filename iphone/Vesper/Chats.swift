@@ -86,16 +86,18 @@ struct Conversation: Decodable {
     let messages: [Message]
     let earlier: Bool
     var draft: String
+    var reading: UInt64?
     var error: String?
     let typing: [Person]
 }
 
 struct Connection: Decodable {
+    enum End: String, Decodable { case interrupted, ended, refused }
+    let avatar: String?
     let friendsAvailable: Bool
     let offlineUnconfirmed: Bool
     let region: String?
-    let closed: Bool
-    let canReconnect: Bool
+    let end: End?
     let warning: String?
     let profile: Profile?
 }
@@ -176,22 +178,53 @@ final class Chats {
         snapshot?.active?.error = nil
     }
 
+    func read(to message: UInt64?) {
+        guard let active = snapshot?.active, !active.messages.isEmpty else { return }
+        let place = message == active.messages.last?.id ? nil : message
+        guard place != active.reading else { return }
+        vesper_reading(store, place ?? 0)
+        snapshot?.active?.reading = place
+    }
+
     #if COVE_PROOF || COVE_DEVICE
     private(set) var needsCode = false
     var remember = true
     @ObservationIgnored private var attempt: LoginAttempt?
 
-    func connect(_ credentials: Credentials, service: LoginService) async throws {
+    var isOpen: Bool {
+        guard let connection = snapshot?.connection else { return false }
+        return connection.end == nil
+    }
+
+    /// How the connection ended, unless the service needs the person to log in.
+    var lost: SignIn.Link? {
+        guard let connection = snapshot?.connection else { return nil }
+        let message = connection.warning ?? "The session ended."
+        return switch connection.end {
+        case .interrupted: .interrupted(message)
+        case .ended: .ended(message)
+        case .refused, nil: nil
+        }
+    }
+
+    func resume(_ avatar: String, service: LoginService) -> Bool {
+        guard let directory = historyDirectory(), service.resume(store, directory, avatar) else { return false }
+        refresh()
+        return true
+    }
+
+    func connect(_ credentials: Credentials, service: LoginService, reconnecting: Bool) async throws {
         guard !credentials.username.utf8.contains(0), !credentials.password.utf8.contains(0) else {
             throw LoginFailure("Enter a username or first and last name, and a password.")
         }
-        pictures = Pictures()
-        let attempt = try service.begin(store, credentials)
+        if !reconnecting { pictures = Pictures() }
+        let attempt = try service.begin(store, credentials, reconnecting: reconnecting)
         self.attempt = attempt
         remember = attempt.remember
         refresh()
         while let connection = snapshot?.connection {
-            if connection.closed {
+            if let lost { throw Disconnected(link: lost) }
+            if connection.end != nil {
                 throw LoginFailure(connection.warning ?? "The session ended.")
             }
             if connection.region != nil { return }
@@ -225,7 +258,7 @@ final class Chats {
         } else if remember && attempt.usedTrust {
             grant = try keychain.options(for: credentials.username, device: attempt.device).1
         }
-        try keychain.save(credentials, remember: remember, trust: grant)
+        try keychain.save(credentials, avatar: snapshot?.connection?.avatar, remember: remember, trust: grant)
     }
 
     func verify(_ code: String) {
@@ -330,11 +363,20 @@ final class Chats {
     }
 
     func logout() async -> String? {
-        vesper_logout(store)
-        while snapshot?.connection?.closed == false {
-            await poll()
-        }
-        return snapshot?.connection?.warning
+        await close(vesper_logout)
+    }
+
+    func signOut() async -> String? {
+        await close(vesper_sign_out)
+    }
+
+    // A login still under way must finish before its late session can close.
+    private func close(_ end: (OpaquePointer) -> Void) async -> String? {
+        let entered = isOpen && snapshot?.connection?.region != nil
+        end(store)
+        needsCode = false
+        while isOpen { await poll() }
+        return entered ? snapshot?.connection?.warning : nil
     }
 
     #endif
@@ -351,9 +393,34 @@ final class Chats {
         refresh()
     }
 
+    convenience init(history avatar: String, empty: Bool) {
+        self.init()
+        guard resume(avatar, service: .local(https: false)), !empty, snapshot?.recent.isEmpty == true else { return }
+        vesper_sample_history(store, Int64(Date.now.timeIntervalSince1970))
+        refresh()
+    }
+
     func previewReply() {
         vesper_preview_reply(store, Int64(Date.now.timeIntervalSince1970))
         refresh()
+    }
+
+    /// Replies can land with the send, before its receipt, with or without typing first.
+    /// These drafts stage one case each.
+    func previewExchange(_ count: Int) async {
+        let draft = snapshot?.active?.draft
+        let (steps, gap): ([UInt8], Int) = switch draft {
+        case "At once": ([0, 2, 5], 400)
+        case "No answer": ([0, 4, 3, 5], 1500)
+        case "Answer later": ([0, 5, 2], 4000)
+        default: (count.isMultiple(of: 2) ? [0, 1, 2, 5] : [0, 2, 5], [0, 30, 80, 200][count / 2 % 4])
+        }
+        for step in steps {
+            vesper_sample_exchange(store, Int64(Date.now.timeIntervalSince1970), step)
+            if draft == "At once" && step == 0 { continue }
+            refresh()
+            try? await Task.sleep(for: .milliseconds(gap))
+        }
     }
     #endif
 }
