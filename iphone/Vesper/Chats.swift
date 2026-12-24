@@ -288,7 +288,8 @@ final class Chats {
         } else if remember && attempt.usedTrust {
             grant = try keychain.options(for: credentials.username, device: attempt.device).1
         }
-        saved = try keychain.save(credentials, avatar: snapshot?.connection?.avatar, remember: remember, trust: grant)
+        saved = try keychain.save(credentials, avatar: snapshot?.connection?.avatar, known: attempt.session,
+                                  remember: remember, trust: grant)
     }
 
     func verify(_ code: String) {

@@ -27,8 +27,11 @@ struct SavedSession: Codable {
     /// False once the service refuses the login or asks for a code, until it accepts one.
     var accepted = true
 
-    /// The same avatar continues its session until sign-out.
-    static func reached(_ avatar: String, after previous: Self?) -> Self {
+    /// The same avatar continues its session until sign-out. If the saved session can't be read,
+    /// use the one known when the login started.
+    static func reached(_ avatar: String, after saved: @autoclosure () throws -> Self?, known: Self? = nil) -> Self {
+        var previous = known
+        do { previous = try saved() } catch {}
         guard let previous, previous.avatar == avatar else { return Self(id: UUID(), avatar: avatar) }
         return Self(id: previous.id, avatar: avatar)
     }
@@ -148,10 +151,9 @@ struct Keychain {
 
     /// Returns the session its chats belong to.
     @discardableResult
-    func save(_ credentials: Credentials, avatar: String? = nil, remember: Bool = true,
+    func save(_ credentials: Credentials, avatar: String? = nil, known: SavedSession? = nil, remember: Bool = true,
               trust: DeviceTrust? = nil) throws -> SavedSession? {
-        let previous = (try? read())?.1.session
-        let session = avatar.map { SavedSession.reached($0, after: previous) }
+        let session = avatar.map { SavedSession.reached($0, after: try read()?.1.session, known: known) }
         try write(SavedLogin(password: credentials.password, session: session, remember: remember, trust: trust),
                   for: credentials.username)
         return session
