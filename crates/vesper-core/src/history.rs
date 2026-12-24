@@ -480,8 +480,12 @@ impl Conversations {
         true
     }
 
-    /// Returns whether every direct message is deleted.
-    pub fn clear_history(&mut self) -> bool {
+    /// Whether this account's history is open for new messages.
+    pub fn has_history(&self) -> bool {
+        self.history.db.is_some()
+    }
+
+    pub fn clear_history(&mut self) {
         if self
             .history
             .run(|db| {
@@ -495,7 +499,7 @@ impl Conversations {
         {
             self.history.warning =
                 Some("Couldn’t clear DM history. Changes won’t be saved. Sign in again to retry.");
-            return false;
+            return;
         }
         for chat in &mut self.conversations {
             if chat.peer.is_some() {
@@ -508,6 +512,5 @@ impl Conversations {
         }
         self.history.before = None;
         self.unread = 0;
-        true
     }
 }

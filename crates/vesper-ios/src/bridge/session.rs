@@ -532,6 +532,11 @@ impl Session {
                 }
             }
         }
+        // iOS can end the app before the next login, so save held messages once history is open.
+        if chats.has_history() && !self.interrupted.is_empty() {
+            let held = std::mem::take(&mut self.interrupted);
+            self.events(chats, held);
+        }
         changed
     }
 }
@@ -884,9 +889,7 @@ extern "C" fn vesper_clear_history(store: &mut Store) {
         && session.avatar.is_some()
     {
         session.poll(&mut store.chats);
-        if store.chats.clear_history() {
-            session.interrupted.clear();
-        }
+        store.chats.clear_history();
     }
 }
 
@@ -1753,11 +1756,23 @@ mod inbox_tests {
 
     #[test]
     fn a_dm_survives_a_reconnect_that_closes_before_inbox_acceptance() {
-        let folder = std::env::temp_dir().join(format!("vesper-return-{}", std::process::id()));
+        for then in ["first login", "reconnect", "relaunch", "sign out"] {
+            survives(then);
+        }
+    }
+
+    fn survives(then: &str) {
+        let folder = std::env::temp_dir().join(format!("vesper-{then}-{}", std::process::id()));
         std::fs::create_dir(&folder).unwrap();
         let owner = Uuid::from_u128(1);
         let mut store = Store::default();
         for attempt in 0..3 {
+            if attempt == 2 && then == "sign out" {
+                assert!(vesper_sign_out(&mut store));
+            }
+            if attempt == 2 && matches!(then, "relaunch" | "sign out") {
+                store = Store::default();
+            }
             let (sender, events) = channel();
             let (steps, login) = channel();
             let mut session = test_session(events);
@@ -1788,10 +1803,11 @@ mod inbox_tests {
                     })
                     .unwrap();
             }
-            if attempt == 1 {
+            if attempt == 1 || attempt == 0 && then == "first login" {
                 sender.send(Event::Closed(CloseReason::TimedOut)).unwrap();
             }
             vesper_poll(&mut store);
+            assert!(attempt > 0 || store.chats.snapshot().recent.is_empty());
             start_inbox(&mut store, &folder, SAVED);
             if attempt == 0 {
                 sender.send(Event::Closed(CloseReason::TimedOut)).unwrap();
@@ -1801,7 +1817,7 @@ mod inbox_tests {
         let mut restored = Conversations::default();
         restored.restore(&folder, "proof", owner, SAVED);
         std::fs::remove_dir_all(folder).unwrap();
-        assert_eq!(restored.snapshot().unread, 2);
+        assert_eq!(restored.snapshot().unread, 2, "{then}");
         assert_eq!(restored.snapshot().recent[0].last.text, "entry 1");
     }
 
