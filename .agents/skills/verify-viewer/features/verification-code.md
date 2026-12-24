@@ -1,15 +1,8 @@
 # Verify a challenged login on iPhone
 
-Use only the fresh disposable simulator and output directory from [Walk through Cove](iphone.md). Run the [local chat walkthrough](local-chat.md) first. Keep the same Proof build and stop its region before starting this check. Leave TCP port 9443 and TCP and UDP port 9000 free on loopback. Use Python 3, OpenSSL and Docker Compose.
+Run [the full walkthrough](iphone.md#run-one-mode). It stops the local chat region before this check and uses the same Proof build and simulator. It trusts a temporary CA only on that simulator. Its ID must match the recorded `device` file. Never install the certificate on the host.
 
-The test creates a temporary CA and trusts it **only in that simulator**. The device ID must match `$out/device` and be the only booted device. Never use a personal simulator or install the certificate on the host. Delete the simulator after the walkthrough, even if a test fails. Keep all test results private.
-
-```sh
-scripts/test-local-chat --mfa "$device" "$out"
-for test in Certificate Challenge; do
-  xcrun xcresulttool export attachments --path "$out/$test.xcresult" --output-path "$out/$test"
-done
-```
+Open `Certificate.xcresult`, `Challenge.xcresult` and the exported attachments under `Certificate/` and `Challenge/`. Keep these results private.
 
 Both tests must run without skipping. Inspect all captures and the request summary. Home exercises app switching. Pausing the region exercises a network timeout. Neither establishes how long iOS will suspend the app or keep its connection alive.
 
@@ -23,8 +16,8 @@ Both tests must run without skipping. Inspect all captures and the request summa
 - In **verified-signed-out**, check the saved username and no chats. Relaunch and switch apps. No request may reach the server. Try another account. The server refuses it and checks that this request carries no grant. Relaunch and tap **Log in** once. In **one-tap-trusted**, check that the original grant still opens Chats without a prompt.
 - Sign out and tap **Log in** again. The server challenges despite the grant in **one-tap-challenged**. Cancel and relaunch. The form must stay offline. The next one-tap login must send no grant in **one-tap-untrusted**. Cancel and relaunch again.
 - Tap **Forget saved login** and relaunch. Check the empty form in **verified-forgotten** and a new challenge with no saved grant. Verify six server removals and no extra logins.
-- On the simulator, Debug and Release must still show unavailable sign-in when launched with `SIMCTL_CHILD_COVE_LOCAL=https`. The sample suite skips the two HTTPS tests and the local chat test. Each runs in its own walkthrough.
+- On the simulator, Debug and Release must still show unavailable sign-in when launched with `SIMCTL_CHILD_COVE_LOCAL=https`. The full walkthrough runs the two HTTPS tests separately after local chat.
 
 For a separate check of a visible row, run `cargo test -p vesper-core --test history a_picture_needs_a_direct_avatar_exchange_even_after_restore` to check eligibility before and after an avatar IM. In a disposable test copy, extend the final loopback login with a synthetic peer outside Friends. Supply a system notice, then two avatar IMs from the same ID through `Conversations::receive` while Chats stays open. Count profile requests for that ID. Expect zero for the notice, one after the first IM and still one after the second. Inspect the same row throughout. Stock art should change to the supplied picture without scrolling or adding a presence dot.
 
-Remove the simulator using the iPhone guide. Confirm no test region, temporary CA files or listeners remain.
+Confirm that cleanup removed the disposable simulator, test region, temporary CA files and listeners.

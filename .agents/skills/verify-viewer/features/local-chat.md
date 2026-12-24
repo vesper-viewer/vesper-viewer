@@ -18,15 +18,7 @@ After the ordinary check removes its region, run `scripts/test-local-chat --frie
 
 ## One iPhone simulator and one terminal client
 
-Use the single booted device and output directory from [Walk through Cove](iphone.md). Keep Simulator.app closed. The Mac Compose override publishes TCP and UDP only at 127.0.0.1 on port 9000. Leave that port free. Use a fresh build directory for this checkout.
-
-```sh
-xcodebuild -project iphone/Vesper.xcodeproj -scheme Vesper -configuration Proof \
-  -destination "platform=iOS Simulator,id=$device" -derivedDataPath target/xcode \
-  -jobs 2 -parallel-testing-enabled NO build-for-testing
-scripts/test-local-chat --iphone "$device" "$out"
-xcrun xcresulttool export attachments --path "$out/LocalChat.xcresult" --output-path "$out/local"
-```
+Run [the full walkthrough](iphone.md#run-one-mode). The walkthrough copies the locked region files into its private build directory so the container user can read them even with a restrictive host umask. It leaves the Cargo cache permissions intact. During local chat the Mac Compose override publishes TCP and UDP only at 127.0.0.1 on port 9000. Check `LocalChat.xcresult` and open each capture under `local/`.
 
 The script runs the pinned engine’s terminal client as Ben. Ben sends two identical IMs before Ada signs in. The UI test launches Proof with `COVE_LOCAL=1`, logs in as Ada and sends one Nearby message and one IM. Ben must see exactly those two messages from the same avatar and reply to each. Verify the test ran without skips and open each capture.
 
@@ -42,7 +34,7 @@ The script runs the pinned engine’s terminal client as Ben. Ben sends two iden
 - Cancel another held login and check that no history is visible. Log in as Ben. **history-other-account** must show an empty inbox. Send an IM to offline Ada, sign out, relaunch and log in as Ada. Check one unread IM in **history-return**. Open the recent row. In **history-restored**, check the original pair, the acknowledged send, its reply and the new offline IM in order. The Nearby conversation and unsent drafts must be absent.
 - Tap **Clear DM history** in Chats. Inspect **history-confirm**. Cancel, reopen and check the pair. Confirm on the next try. Check the empty Chats list in **history-cleared**. Sign out, relaunch and check the empty thread from Friends in **history-cleared-return**. Sign in as Ben with the Proof history directory unavailable. **history-unavailable** must warn that new messages won’t be saved, without a misleading empty inbox or a delete button. Relaunch normally and check his original outgoing message in **history-other-return**. Sign out, tap **Forget saved login** and relaunch to the empty form.
 
-Expect four retrievals for Ada with counts of 2, 0, 1 and 0, and four empty retrievals for Ben. Check exactly six removals of Ada and four of Ben. Switching apps causes no extra session. Follow the iPhone guide to remove the device. Do not use a real account.
+Expect four retrievals for Ada with counts of 2, 0, 1 and 0, and four empty retrievals for Ben. Check exactly six removals of Ada and four of Ben. Switching apps causes no extra session. The walkthrough reuses the simulator for the verification code tests. Do not use a real account.
 
 ## Local storage
 

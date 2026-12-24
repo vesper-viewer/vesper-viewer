@@ -9,9 +9,12 @@ import plistlib
 import re
 import secrets
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
+
+from verification import check_tests, compose_args
 
 
 def output(*args):
@@ -52,7 +55,8 @@ def executable(*args):
 
 
 def run_ui(device, directory, test, bundle, variable, password):
-    plan, = Path("target/xcode/Build/Products").glob("Vesper*.xctestrun")
+    derived = Path(os.environ.get("VESPER_DERIVED_DATA", "target/xcode"))
+    plan, = (derived / "Build/Products").glob("Vesper*.xctestrun")
     settings = plistlib.loads(plan.read_bytes())
     targets = [target for config in settings.get("TestConfigurations", [])
                for target in config["TestTargets"]] or [settings["VesperUITests"]]
@@ -66,6 +70,8 @@ def run_ui(device, directory, test, bundle, variable, password):
             "-parallel-testing-enabled", "NO", "-jobs", "2",
             f"-only-testing:VesperUITests/{test}",
             "-resultBundlePath", directory / f"{bundle}.xcresult")
+        if os.getenv("VESPER_DERIVED_DATA"):
+            check_tests(directory / f"{bundle}.xcresult", output)
     finally:
         local.unlink()
 
@@ -131,24 +137,26 @@ def main():
     modes.add_argument("--friends", action="store_true")
     modes.add_argument("--mfa", metavar=("DEVICE", "OUTPUT"), nargs=2)
     modes.add_argument("--iphone", metavar=("DEVICE", "OUTPUT"), nargs=2)
+    parser.add_argument("--managed-region", nargs=3, metavar=("ENGINE", "CONTEXT", "PROJECT"))
     args = parser.parse_args()
-    toolchain = Path(output("rustup", "which", "cargo")).parent
-    os.environ["PATH"] = str(toolchain) + os.pathsep + os.environ["PATH"]
-    packages = json.loads(output("cargo", "metadata", "--format-version=1",
-                                 "--locked", "--all-features"))["packages"]
-    engine = next(Path(p["manifest_path"]).parents[2] for p in packages
-                  if p["name"] == "vesper-engine")
-    compose = ["docker", "compose", "-p", "cove-" + secrets.token_hex(6),
-               "-f", engine / "tools/opensim/compose.yaml"]
-    if args.friends or args.iphone:
-        compose.extend(["-f", engine / "tools/opensim/compose.friends.yaml"])
-    if args.mfa:
-        compose.extend(["-f", engine / "tools/opensim/compose.pictures.yaml"])
-    if args.iphone or args.mfa:
-        compose.extend(["-f", engine / "tools/opensim/compose.mac.yaml"])
+    if args.managed_region:
+        tempfile.tempdir = str(Path(os.environ["VESPER_DERIVED_DATA"]).parent)
+        source, context, project = args.managed_region
+        engine = Path(source)
+        context = Path(context)
+    else:
+        toolchain = Path(output("rustup", "which", "cargo")).parent
+        os.environ["PATH"] = str(toolchain) + os.pathsep + os.environ["PATH"]
+        packages = json.loads(output("cargo", "metadata", "--format-version=1",
+                                     "--locked", "--all-features"))["packages"]
+        engine = next(Path(p["manifest_path"]).parents[2] for p in packages
+                      if p["name"] == "vesper-engine")
+        context = engine / "tools/opensim"
+        project = "cove-" + secrets.token_hex(6)
+    compose = compose_args(context, project, args.friends or args.iphone, args.mfa, args.iphone or args.mfa)
     if args.iphone:
         binary = executable("build", "--manifest-path", engine / "Cargo.toml",
-                            "--bin", "vesper", "--target-dir", "target/peer")
+                            "--bin", "vesper", "--target-dir", os.getenv("VESPER_PEER_TARGET", "target/peer"))
     elif not args.mfa:
         binary = executable("test", "--no-run", "--all-features", "-p", "vesper-ios")
     try:
@@ -189,7 +197,8 @@ def main():
             assert records == ["Ready"] + [f"Retrieved {n} for {user}" for user, n in expected]
             print("Offline retrievals for Ada:", [n for user, n in expected if user == ada])
     finally:
-        run(*compose, "down", "--volumes", "--rmi", "local")
+        if not args.managed_region:
+            run(*compose, "down", "--volumes", "--rmi", "local")
 
 
 if __name__ == "__main__":
